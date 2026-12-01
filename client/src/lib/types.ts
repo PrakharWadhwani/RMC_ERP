@@ -79,10 +79,38 @@ export interface SearchPurchaseBill {
   items: PurchaseBillItem[];
 }
 
+export interface SearchProduct {
+  id: number;
+  brand: string;
+  model_name: string;
+  model_no: string;
+  current_stock: number;
+  cost_price: number;
+  min_selling_price: number;
+  category_id?: number | null;
+  category_name?: string | null;
+  image_url?: string | null;
+}
+
+export interface SearchSuggestionBill {
+  id: number;
+  bill_no: string;
+  vendor_name: string | null;
+  total_amount: number;
+  date: string | null;
+}
+
+export interface SearchSuggestionsResponse {
+  products: SearchProduct[];
+  stakeholders: SearchStakeholder[];
+  purchase_bills: SearchSuggestionBill[];
+}
+
 export interface SearchResponse {
   stakeholders: SearchStakeholder[];
   transactions: SearchTransaction[];
   purchase_bills: SearchPurchaseBill[];
+  products?: SearchProduct[];
 }
 
 export type TransactionHistoryResponse = SearchTransaction;
@@ -184,6 +212,9 @@ export interface DashboardSummary {
   reminders: string;
   notification_items: string[];
   viewed_by: string;
+  gross_profit?: number;
+  total_expenses?: number;
+  net_profit?: number;
 }
 
 export interface DailySummary {

@@ -1,7 +1,8 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { ChevronsUpDown, Plus, Trash2, Loader2, Search, UserPlus } from "lucide-react";
+import Link from "next/link";
+import { ChevronsUpDown, Plus, Trash2, Loader2, Search, UserPlus, Receipt } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { Button } from "../../components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "../../components/ui/command";
@@ -172,7 +173,14 @@ export default function SalesPage() {
           <h1 className="text-4xl font-black tracking-tight uppercase italic">Quick Sale</h1>
           <p className="text-muted-foreground text-sm font-bold uppercase opacity-50">Retail POS Interface</p>
         </div>
-        <Button variant="ghost" size="sm" onClick={clearCart} className="text-destructive font-bold">RESET CART</Button>
+        <div className="flex items-center gap-2">
+          <Link href="/bills">
+            <Button variant="outline" size="sm" className="font-bold text-xs uppercase gap-1.5 border-zinc-700">
+              <Receipt className="h-3.5 w-3.5 text-primary" /> View All Bills
+            </Button>
+          </Link>
+          <Button variant="ghost" size="sm" onClick={clearCart} className="text-destructive font-bold">RESET CART</Button>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

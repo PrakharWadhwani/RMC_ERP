@@ -13,7 +13,8 @@ import {
   ShieldCheck,
   Truck,
   Receipt,
-  Search
+  Search,
+  FileSpreadsheet
 } from "lucide-react";
 import styles from "./Sidebar.module.css";
 import { cn } from "../../lib/utils";
@@ -25,6 +26,7 @@ const menuItems = [
   { name: "Search", icon: Search, path: "/search" },
   { name: "Quick Sale", icon: ShoppingCart, path: "/sales" },
   { name: "Purchases", icon: Receipt, path: "/purchases" },
+  { name: "All Bills", icon: FileSpreadsheet, path: "/bills" },
   { name: "Inventory", icon: Package, path: "/inventory" },
   { name: "Customers", icon: Users, path: "/customers" },
   { name: "Vendors", icon: Truck, path: "/vendors" },
@@ -46,13 +48,6 @@ export default function Sidebar() {
       <nav className={styles.navGroup}>
         {isAdmin && (
           <>
-            <Link
-              href="/admin/approvals"
-              className={cn(styles.navItem, pathname === "/admin/approvals" && styles.active)}
-            >
-              <ShieldCheck size={20} />
-              Staff Requests
-            </Link>
             <Link
               href="/admin/salary"
               className={cn(styles.navItem, pathname === "/admin/salary" && styles.active)}

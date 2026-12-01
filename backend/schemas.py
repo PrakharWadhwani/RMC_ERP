@@ -21,8 +21,8 @@ class CategoryResponse(CategoryBase, ORMBase):
 
 class ProductBase(BaseModel):
     brand: Optional[str] = None
-    model_name: str
-    model_no: str
+    model_name: Optional[str] = None
+    model_no: Optional[str] = None
     category_id: int
     current_stock: int = 0
     cost_price: float = 0.0
@@ -165,6 +165,14 @@ class TransactionCreate(BaseModel):
     total_amount: float
     paid_amount: float
     payment_mode: str # 'CASH', 'ONLINE', etc.
+    created_at: Optional[datetime] = None
+
+class TransactionUpdate(BaseModel):
+    total_amount: Optional[float] = None
+    paid_amount: Optional[float] = None
+    payment_mode: Optional[str] = None
+    created_at: Optional[datetime] = None
+    bill_no: Optional[str] = None
 
 class TransactionItemResponse(BaseModel):
     product_id: int

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { DollarSign, TrendingUp, TrendingDown, PlusCircle, Loader2, RefreshCw, CalendarDays, Wallet, Building2, Package, Users, FileText, ChevronLeft, ChevronRight, Boxes, Info, Calendar } from "lucide-react";
+import { DollarSign, TrendingUp, TrendingDown, PlusCircle, Loader2, RefreshCw, CalendarDays, Wallet, Building2, Package, Users, FileText, ChevronLeft, ChevronRight, Boxes, Info, Calendar, Eye, EyeOff } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
@@ -29,6 +29,11 @@ export default function FinancesPage() {
   const [editingBalances, setEditingBalances] = useState(false);
   const [editCash, setEditCash] = useState("");
   const [editBank, setEditBank] = useState("");
+
+  // Profit eye toggles — hidden by default
+  const [showGrossProfit, setShowGrossProfit] = useState(false);
+  const [showNetProfit, setShowNetProfit] = useState(false);
+  const HIDDEN = "₹••••••";
 
   // Expense Form
   const [expItem, setExpItem] = useState("");
@@ -245,12 +250,26 @@ export default function FinancesPage() {
                       <p className="text-2xl font-black font-mono mt-1 text-danger">{fmt(summary?.expenses || 0)}</p>
                     </div>
                     <div className="p-4 border-2 rounded-xl">
-                      <p className="text-[10px] font-black uppercase text-muted-foreground">Gross Profit</p>
-                      <p className="text-2xl font-black font-mono mt-1 text-success">{fmt(summary?.gross_profit || 0)}</p>
+                      <div className="flex items-center justify-between mb-1">
+                        <p className="text-[10px] font-black uppercase text-muted-foreground">Gross Profit</p>
+                        <button type="button" onClick={() => setShowGrossProfit(v => !v)} className="text-muted-foreground hover:text-foreground">
+                          {showGrossProfit ? <EyeOff size={14} /> : <Eye size={14} />}
+                        </button>
+                      </div>
+                      <p className="text-2xl font-black font-mono mt-1 text-success">
+                        {showGrossProfit ? fmt(summary?.gross_profit || 0) : HIDDEN}
+                      </p>
                     </div>
                     <div className="p-4 border-2 rounded-xl bg-success/10 border-success/30">
-                      <p className="text-[10px] font-black uppercase text-success">Net Profit</p>
-                      <p className="text-3xl font-black font-mono mt-1 text-success">{fmt(summary?.net_profit || 0)}</p>
+                      <div className="flex items-center justify-between mb-1">
+                        <p className="text-[10px] font-black uppercase text-success">Net Profit</p>
+                        <button type="button" onClick={() => setShowNetProfit(v => !v)} className="text-success/60 hover:text-success">
+                          {showNetProfit ? <EyeOff size={14} /> : <Eye size={14} />}
+                        </button>
+                      </div>
+                      <p className="text-3xl font-black font-mono mt-1 text-success">
+                        {showNetProfit ? fmt(summary?.net_profit || 0) : HIDDEN}
+                      </p>
                     </div>
                   </div>
                 </TabsContent>
@@ -267,8 +286,15 @@ export default function FinancesPage() {
                           <p className="text-2xl font-black font-mono mt-1 text-danger">{fmt(monthlyReport.data.reduce((sum, row) => sum + row.expenses, 0))}</p>
                         </div>
                         <div className="p-4 border-2 rounded-xl bg-success/10 border-success/30">
-                          <p className="text-[10px] font-black uppercase text-success">Net Profit</p>
-                          <p className="text-2xl font-black font-mono mt-1 text-success">{fmt(monthlyReport.data.reduce((sum, row) => sum + row.net_profit, 0))}</p>
+                          <div className="flex items-center justify-between mb-1">
+                            <p className="text-[10px] font-black uppercase text-success">Net Profit</p>
+                            <button type="button" onClick={() => setShowNetProfit(v => !v)} className="text-success/60 hover:text-success">
+                              {showNetProfit ? <EyeOff size={14} /> : <Eye size={14} />}
+                            </button>
+                          </div>
+                          <p className="text-2xl font-black font-mono mt-1 text-success">
+                            {showNetProfit ? fmt(monthlyReport.data.reduce((sum, row) => sum + row.net_profit, 0)) : HIDDEN}
+                          </p>
                         </div>
                       </div>
                       <div className="rounded-xl border overflow-hidden">
@@ -287,9 +313,9 @@ export default function FinancesPage() {
                               <TableRow key={row.label}>
                                 <TableCell className="font-bold">{row.label}</TableCell>
                                 <TableCell className="font-mono">{fmt(row.revenue)}</TableCell>
-                                <TableCell className="font-mono text-success">{fmt(row.gross_profit)}</TableCell>
+                                <TableCell className="font-mono text-success">{showGrossProfit ? fmt(row.gross_profit) : HIDDEN}</TableCell>
                                 <TableCell className="font-mono text-danger">{fmt(row.expenses)}</TableCell>
-                                <TableCell className="text-right font-mono font-bold">{fmt(row.net_profit)}</TableCell>
+                                <TableCell className="text-right font-mono font-bold">{showNetProfit ? fmt(row.net_profit) : HIDDEN}</TableCell>
                               </TableRow>
                             ))}
                           </TableBody>
@@ -313,8 +339,15 @@ export default function FinancesPage() {
                           <p className="text-2xl font-black font-mono mt-1 text-danger">{fmt(yearlyReport.data.reduce((sum, row) => sum + row.expenses, 0))}</p>
                         </div>
                         <div className="p-4 border-2 rounded-xl bg-success/10 border-success/30">
-                          <p className="text-[10px] font-black uppercase text-success">Net Profit</p>
-                          <p className="text-2xl font-black font-mono mt-1 text-success">{fmt(yearlyReport.data.reduce((sum, row) => sum + row.net_profit, 0))}</p>
+                          <div className="flex items-center justify-between mb-1">
+                            <p className="text-[10px] font-black uppercase text-success">Net Profit</p>
+                            <button type="button" onClick={() => setShowNetProfit(v => !v)} className="text-success/60 hover:text-success">
+                              {showNetProfit ? <EyeOff size={14} /> : <Eye size={14} />}
+                            </button>
+                          </div>
+                          <p className="text-2xl font-black font-mono mt-1 text-success">
+                            {showNetProfit ? fmt(yearlyReport.data.reduce((sum, row) => sum + row.net_profit, 0)) : HIDDEN}
+                          </p>
                         </div>
                       </div>
                       <div className="rounded-xl border overflow-hidden">
@@ -333,9 +366,9 @@ export default function FinancesPage() {
                               <TableRow key={row.label}>
                                 <TableCell className="font-bold">{row.label}</TableCell>
                                 <TableCell className="font-mono">{fmt(row.revenue)}</TableCell>
-                                <TableCell className="font-mono text-success">{fmt(row.gross_profit)}</TableCell>
+                                <TableCell className="font-mono text-success">{showGrossProfit ? fmt(row.gross_profit) : HIDDEN}</TableCell>
                                 <TableCell className="font-mono text-danger">{fmt(row.expenses)}</TableCell>
-                                <TableCell className="text-right font-mono font-bold">{fmt(row.net_profit)}</TableCell>
+                                <TableCell className="text-right font-mono font-bold">{showNetProfit ? fmt(row.net_profit) : HIDDEN}</TableCell>
                               </TableRow>
                             ))}
                           </TableBody>

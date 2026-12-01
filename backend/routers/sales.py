@@ -1,7 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
+from sqlalchemy import func
+import datetime
 import models, database, schemas, auth
-from typing import List
+from typing import List, Optional
 
 sales_router = APIRouter(prefix="/sales", tags=["sales"])
 transactions_router = APIRouter(prefix="/transactions", tags=["transactions"])
@@ -155,6 +157,157 @@ def create_transaction(
     current_user: models.User = Depends(auth.get_current_user)
 ):
     return create_sale(sale_data, db, current_user)
+
+
+@transactions_router.put("/{transaction_id}")
+def update_transaction(
+    transaction_id: int,
+    payload: schemas.TransactionUpdate,
+    db: Session = Depends(database.get_db),
+    current_user: models.User = Depends(auth.get_current_user)
+):
+    txn = db.query(models.Transaction).filter(models.Transaction.id == transaction_id).first()
+    if not txn:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+
+    old_total = txn.total_amount
+    old_paid = txn.paid_amount
+    old_debt = old_total - old_paid
+
+    if payload.payment_mode:
+        txn.payment_mode = payload.payment_mode
+
+    if payload.created_at:
+        txn.created_at = payload.created_at
+
+    new_total = payload.total_amount if payload.total_amount is not None else old_total
+    new_paid = payload.paid_amount if payload.paid_amount is not None else old_paid
+    new_debt = new_total - new_paid
+
+    debt_diff = new_debt - old_debt
+    paid_diff = new_paid - old_paid
+
+    txn.total_amount = new_total
+    txn.paid_amount = new_paid
+
+    # Also check if this transaction has a linked PurchaseBill
+    bill = db.query(models.PurchaseBill).filter(models.PurchaseBill.transaction_id == transaction_id).first()
+    if bill:
+        bill.total_amount = new_total
+        if payload.bill_no and payload.bill_no.strip():
+            bill.bill_no = payload.bill_no.strip()
+        if payload.created_at:
+            bill.date = payload.created_at
+
+    # Update stakeholder balance
+    if debt_diff != 0 and txn.stakeholder:
+        if txn.type == "SALE":
+            txn.stakeholder.balance += debt_diff
+        elif txn.type == "PURCHASE":
+            txn.stakeholder.balance -= debt_diff
+
+    # Update system balances
+    if paid_diff != 0:
+        balance = db.query(models.SystemBalance).first()
+        if balance:
+            mode = (txn.payment_mode or "CASH").upper()
+            multiplier = 1 if txn.type == "SALE" else -1
+            if mode == "CASH":
+                balance.cash_balance += (paid_diff * multiplier)
+            else:
+                balance.bank_balance += (paid_diff * multiplier)
+
+    db.commit()
+    db.refresh(txn)
+
+    try:
+        from routers.finances import refresh_stock_value_cache
+        refresh_stock_value_cache(db)
+    except Exception as e:
+        print(f"Failed to refresh stock cache: {e}")
+
+    return {"message": "Transaction updated successfully", "transaction_id": txn.id}
+
+
+@transactions_router.get("/filtered")
+def get_filtered_bills_and_transactions(
+    period_type: str = Query("day", regex="^(day|month|year|all)$"),
+    date_val: Optional[str] = Query(None), # YYYY-MM-DD or YYYY-MM or YYYY
+    type_filter: Optional[str] = Query(None), # 'SALE', 'PURCHASE', or None for both
+    db: Session = Depends(database.get_db),
+    current_user: models.User = Depends(auth.get_current_user)
+):
+    """
+    Fast day-wise, month-wise, or year-wise bills and transactions ledger endpoint.
+    Only loads data for the selected period to ensure instant performance.
+    """
+    query = db.query(models.Transaction)
+
+    if type_filter and type_filter.upper() in ("SALE", "PURCHASE"):
+        query = query.filter(models.Transaction.type == type_filter.upper())
+
+    # Date range calculations
+    now = datetime.datetime.utcnow()
+    target_date = now
+
+    if date_val and date_val.strip():
+        try:
+            parts = [int(p) for p in date_val.strip().split("-")]
+            if len(parts) == 3:
+                target_date = datetime.datetime(parts[0], parts[1], parts[2])
+            elif len(parts) == 2:
+                target_date = datetime.datetime(parts[0], parts[1], 1)
+            elif len(parts) == 1:
+                target_date = datetime.datetime(parts[0], 1, 1)
+        except Exception:
+            target_date = now
+
+    if period_type == "day":
+        start_dt = datetime.datetime(target_date.year, target_date.month, target_date.day, 0, 0, 0)
+        end_dt = start_dt + datetime.timedelta(days=1)
+        query = query.filter(models.Transaction.created_at >= start_dt, models.Transaction.created_at < end_dt)
+    elif period_type == "month":
+        start_dt = datetime.datetime(target_date.year, target_date.month, 1, 0, 0, 0)
+        if target_date.month == 12:
+            end_dt = datetime.datetime(target_date.year + 1, 1, 1, 0, 0, 0)
+        else:
+            end_dt = datetime.datetime(target_date.year, target_date.month + 1, 1, 0, 0, 0)
+        query = query.filter(models.Transaction.created_at >= start_dt, models.Transaction.created_at < end_dt)
+    elif period_type == "year":
+        start_dt = datetime.datetime(target_date.year, 1, 1, 0, 0, 0)
+        end_dt = datetime.datetime(target_date.year + 1, 1, 1, 0, 0, 0)
+        query = query.filter(models.Transaction.created_at >= start_dt, models.Transaction.created_at < end_dt)
+
+    transactions = query.order_by(models.Transaction.created_at.desc()).all()
+
+    # Pre-fetch attached purchase bills to attach bill numbers
+    txn_ids = [t.id for t in transactions]
+    bills = db.query(models.PurchaseBill).filter(models.PurchaseBill.transaction_id.in_(txn_ids)).all()
+    bill_no_map = {b.transaction_id: b.bill_no for b in bills}
+
+    result = []
+    total_inflow = 0.0
+    total_outflow = 0.0
+
+    for txn in transactions:
+        payload = _build_transaction_payload(txn, db)
+        payload["bill_no"] = bill_no_map.get(txn.id) or f"INV-TXN-{txn.id}"
+        payload["stakeholder_name"] = txn.stakeholder.name if txn.stakeholder else "Walk-in"
+        result.append(payload)
+
+        if txn.type == "SALE":
+            total_inflow += txn.total_amount
+        elif txn.type == "PURCHASE":
+            total_outflow += txn.total_amount
+
+    return {
+        "period_type": period_type,
+        "date_val": date_val or target_date.strftime("%Y-%m-%d"),
+        "total_records": len(result),
+        "total_inflow": total_inflow,
+        "total_outflow": total_outflow,
+        "records": result
+    }
 
 
 @transactions_router.get("/history", response_model=List[schemas.TransactionHistoryResponse])

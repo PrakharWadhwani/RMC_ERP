@@ -1,5 +1,6 @@
 import os
 import shutil
+import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form
 from sqlalchemy.orm import Session
 import models, database, schemas, auth
@@ -11,6 +12,22 @@ router = APIRouter(prefix="/inventory", tags=["inventory"])
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 IMAGE_UPLOAD_DIR = os.path.normpath(os.path.join(BASE_DIR, "..", "uploaded_images"))
 os.makedirs(IMAGE_UPLOAD_DIR, exist_ok=True)
+
+
+def _get_all_subcategory_ids(db: Session, parent_id: int) -> List[int]:
+    """Recursively collect a category ID and all of its descendant subcategory IDs."""
+    ids = [parent_id]
+    direct_children = db.query(models.Category.id).filter(models.Category.parent_id == parent_id).all()
+    for child in direct_children:
+        ids.extend(_get_all_subcategory_ids(db, child.id))
+    return ids
+
+
+def _generate_fallback_model_no(brand: Optional[str], model_name: Optional[str]) -> str:
+    """Generate a clean unique model number if the user did not provide one."""
+    prefix = (brand or model_name or "ITEM").strip().upper()[:6]
+    clean_prefix = "".join(c for c in prefix if c.isalnum()) or "ITEM"
+    return f"{clean_prefix}-{uuid.uuid4().hex[:6].upper()}"
 
 
 def _save_uploaded_image(file: UploadFile, model_no: str) -> str:
@@ -81,8 +98,8 @@ def delete_category(
 @router.post("/products/", response_model=schemas.ProductResponse)
 def create_product(
     brand: Optional[str] = Form(None),
-    model_name: str = Form(...),
-    model_no: str = Form(...),
+    model_name: Optional[str] = Form(None),
+    model_no: Optional[str] = Form(None),
     category_id: int = Form(...),
     current_stock: Optional[int] = Form(0),
     cost_price: Optional[float] = Form(0.0),
@@ -91,9 +108,30 @@ def create_product(
     db: Session = Depends(database.get_db),
     current_user: models.User = Depends(auth.get_current_user)
 ):
-    existing = db.query(models.Product).filter(models.Product.model_no == model_no).first()
+    clean_brand = brand.strip() if brand and brand.strip() else None
+    clean_name = model_name.strip() if model_name and model_name.strip() else None
+    clean_no = model_no.strip() if model_no and model_no.strip() else None
+
+    # At least ONE of brand, model_name, or model_no must be provided
+    if not clean_brand and not clean_name and not clean_no:
+        raise HTTPException(
+            status_code=400,
+            detail="Please provide at least an Item Name, Model Number, or Brand."
+        )
+
+    # If model_name is missing, fallback to model_no or brand
+    final_name = clean_name or clean_no or clean_brand
+
+    # If model_no is missing, auto-generate one
+    final_no = clean_no or _generate_fallback_model_no(clean_brand, clean_name)
+
+    # Check for existing duplicate model_no
+    existing = db.query(models.Product).filter(models.Product.model_no == final_no).first()
     if existing:
-        raise HTTPException(status_code=400, detail="Model number already exists in system")
+        if clean_no:
+            raise HTTPException(status_code=400, detail="Model number already exists in system")
+        else:
+            final_no = _generate_fallback_model_no(clean_brand, clean_name)
 
     # Fallbacks for Form data parameters
     stock_val = current_stock if current_stock is not None else 0
@@ -102,12 +140,12 @@ def create_product(
 
     image_url = None
     if file and file.filename:
-        image_url = _save_uploaded_image(file, model_no)
+        image_url = _save_uploaded_image(file, final_no)
 
     new_product = models.Product(
-        brand=brand,
-        model_name=model_name,
-        model_no=model_no,
+        brand=clean_brand,
+        model_name=final_name,
+        model_no=final_no,
         category_id=category_id,
         current_stock=stock_val,
         cost_price=cost_val,
@@ -137,17 +175,26 @@ def create_product(
 
 @router.get("/laser-search", response_model=List[schemas.ProductResponse])
 def laser_search(
-    q: str = Query(...), 
+    q: Optional[str] = Query(None),
+    category_id: Optional[int] = Query(None),
     db: Session = Depends(database.get_db),
     current_user: models.User = Depends(auth.get_current_user)
 ):
-    search_query = f"%{q}%"
-    results = db.query(models.Product).filter(
-        (models.Product.model_no.ilike(search_query)) |
-        (models.Product.brand.ilike(search_query)) |
-        (models.Product.model_name.ilike(search_query))
-    ).all()
-    return results
+    query = db.query(models.Product)
+
+    if category_id:
+        allowed_cat_ids = _get_all_subcategory_ids(db, category_id)
+        query = query.filter(models.Product.category_id.in_(allowed_cat_ids))
+
+    if q and q.strip():
+        search_query = f"%{q.strip()}%"
+        query = query.filter(
+            (models.Product.model_no.ilike(search_query)) |
+            (models.Product.brand.ilike(search_query)) |
+            (models.Product.model_name.ilike(search_query))
+        )
+
+    return query.all()
 
 @router.put("/products/{product_id}", response_model=schemas.ProductResponse)
 def update_product_stock_or_price(
@@ -231,11 +278,16 @@ def delete_product(
 
 @router.get("/low-stock", response_model=List[schemas.ProductResponse])
 def get_low_stock_alerts(
-    threshold: int = Query(5), 
+    threshold: int = Query(5),
+    category_id: Optional[int] = Query(None),
     db: Session = Depends(database.get_db),
     current_user: models.User = Depends(auth.get_current_user)
 ):
-    return db.query(models.Product).filter(models.Product.current_stock <= threshold).all()
+    query = db.query(models.Product).filter(models.Product.current_stock <= threshold)
+    if category_id:
+        allowed_cat_ids = _get_all_subcategory_ids(db, category_id)
+        query = query.filter(models.Product.category_id.in_(allowed_cat_ids))
+    return query.all()
 
 @router.get("/stock-history/{product_id}")
 def get_stock_history(

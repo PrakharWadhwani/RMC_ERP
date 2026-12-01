@@ -1,10 +1,11 @@
 import os
 import shutil
 import json
+import datetime
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
-from typing import List
+from typing import List, Optional
 import models, database, auth, schemas
 
 # NOTICE: To easily display files in the frontend, remember to mount this local directory
@@ -25,10 +26,23 @@ def make_bulk_purchase(
     paid_amount: float = Form(...),
     payment_mode: str = Form(...),
     items_json: str = Form(...), # Sent as a JSON string from frontend
+    purchase_date: Optional[str] = Form(None), # YYYY-MM-DD or ISO
     file: UploadFile = File(None), # Optional digital copy
     db: Session = Depends(database.get_db),
     current_user: models.User = Depends(auth.get_current_user)
 ):
+    # Parse purchase date if provided
+    parsed_date = datetime.datetime.utcnow()
+    if purchase_date and purchase_date.strip():
+        try:
+            # Handle YYYY-MM-DD or full ISO
+            if "T" in purchase_date:
+                parsed_date = datetime.datetime.fromisoformat(purchase_date.replace("Z", "+00:00")).replace(tzinfo=None)
+            else:
+                parsed_date = datetime.datetime.strptime(purchase_date.strip(), "%Y-%m-%d")
+        except Exception:
+            parsed_date = datetime.datetime.utcnow()
+
     # 1. Prevent duplicate Bill Numbers
     existing_bill = db.query(models.PurchaseBill).filter(models.PurchaseBill.bill_no == bill_no).first()
     if existing_bill:
@@ -50,7 +64,8 @@ def make_bulk_purchase(
         total_amount=total_amount,
         paid_amount=paid_amount,
         payment_mode=payment_mode,
-        user_id=current_user.id
+        user_id=current_user.id,
+        created_at=parsed_date
     )
     db.add(new_transaction)
     db.flush()
@@ -61,7 +76,8 @@ def make_bulk_purchase(
         bill_no=bill_no,
         total_amount=total_amount,
         file_path=f"/uploaded_bills/{file_name}" if file else None,
-        transaction_id=new_transaction.id
+        transaction_id=new_transaction.id,
+        date=parsed_date
     )
     db.add(new_bill)
 
@@ -159,6 +175,104 @@ def get_all_purchase_bills(
         })
 
     return response_list
+
+
+@router.put("/{bill_id}")
+def update_purchase_bill(
+    bill_id: int,
+    bill_no: Optional[str] = Form(None),
+    total_amount: Optional[float] = Form(None),
+    paid_amount: Optional[float] = Form(None),
+    payment_mode: Optional[str] = Form(None),
+    purchase_date: Optional[str] = Form(None),
+    file: Optional[UploadFile] = File(None),
+    db: Session = Depends(database.get_db),
+    current_user: models.User = Depends(auth.get_current_user)
+):
+    bill = db.query(models.PurchaseBill).filter(models.PurchaseBill.id == bill_id).first()
+    if not bill:
+        raise HTTPException(status_code=404, detail="Purchase bill not found")
+
+    txn = bill.transaction
+
+    # Update bill number if provided and not clashing
+    if bill_no and bill_no.strip() and bill_no.strip() != bill.bill_no:
+        existing = db.query(models.PurchaseBill).filter(
+            models.PurchaseBill.bill_no == bill_no.strip(),
+            models.PurchaseBill.id != bill_id
+        ).first()
+        if existing:
+            raise HTTPException(status_code=400, detail="This bill number is already used by another record.")
+        bill.bill_no = bill_no.strip()
+
+    # Update date
+    if purchase_date and purchase_date.strip():
+        try:
+            if "T" in purchase_date:
+                parsed_dt = datetime.datetime.fromisoformat(purchase_date.replace("Z", "+00:00")).replace(tzinfo=None)
+            else:
+                parsed_dt = datetime.datetime.strptime(purchase_date.strip(), "%Y-%m-%d")
+            bill.date = parsed_dt
+            if txn:
+                txn.created_at = parsed_dt
+        except Exception:
+            pass
+
+    # Update payment mode
+    if payment_mode and txn:
+        txn.payment_mode = payment_mode
+
+    # Update amounts & balance differences
+    if total_amount is not None or paid_amount is not None:
+        new_total = total_amount if total_amount is not None else bill.total_amount
+        new_paid = paid_amount if paid_amount is not None else (txn.paid_amount if txn else new_total)
+
+        old_total = bill.total_amount
+        old_paid = txn.paid_amount if txn else old_total
+
+        old_debt = old_total - old_paid
+        new_debt = new_total - new_paid
+        debt_diff = new_debt - old_debt
+
+        # Update vendor balance
+        if debt_diff != 0 and bill.vendor:
+            bill.vendor.balance -= debt_diff
+
+        # Update system cash/bank balance
+        paid_diff = new_paid - old_paid
+        if paid_diff != 0:
+            sys_bal = db.query(models.SystemBalance).first()
+            if sys_bal:
+                mode = (payment_mode or (txn.payment_mode if txn else "ONLINE")).upper()
+                if mode == "CASH":
+                    sys_bal.cash_balance -= paid_diff
+                else:
+                    sys_bal.bank_balance -= paid_diff
+
+        bill.total_amount = new_total
+        if txn:
+            txn.total_amount = new_total
+            txn.paid_amount = new_paid
+
+    # Handle file replacement if a new file is uploaded
+    if file and file.filename:
+        file_ext = file.filename.split(".")[-1]
+        file_name = f"vendor_{bill.vendor_id}_bill_{bill.bill_no}.{file_ext}"
+        saved_path = os.path.join(UPLOAD_DIR, file_name)
+        with open(saved_path, "wb+") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+        bill.file_path = f"/uploaded_bills/{file_name}"
+
+    db.commit()
+    db.refresh(bill)
+
+    try:
+        from routers.finances import refresh_stock_value_cache
+        refresh_stock_value_cache(db)
+    except Exception as e:
+        print(f"Failed to refresh stock cache: {e}")
+
+    return {"message": "Purchase bill updated successfully", "bill_id": bill.id}
 
 
 @router.get("/{bill_id}/download")

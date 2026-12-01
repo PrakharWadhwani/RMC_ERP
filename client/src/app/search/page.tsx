@@ -1,16 +1,24 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
-import { Users, FileText, Activity } from "lucide-react";
+import { Users, FileText, Activity, Package, Search, ChevronRight } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import { Badge } from "../../components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui/table";
 import BillOverlay from "../../components/BillOverlay";
-import api from "../../lib/api";
-import type { BillOverlayData, SearchPurchaseBill, SearchResponse, SearchTransaction } from "../../lib/types";
+import ProductCatalogueOverlay from "../../components/ProductCatalogueOverlay";
+import api, { resolveAssetUrl } from "../../lib/api";
+import type {
+  BillOverlayData,
+  SearchProduct,
+  SearchPurchaseBill,
+  SearchResponse,
+  SearchSuggestionsResponse,
+  SearchTransaction,
+} from "../../lib/types";
 
 export default function SearchPage() {
   const [query, setQuery] = useState("");
@@ -18,30 +26,78 @@ export default function SearchPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [searched, setSearched] = useState(false);
+
+  // Overlays
   const [selectedTransactionId, setSelectedTransactionId] = useState<number | null>(null);
   const [selectedBillData, setSelectedBillData] = useState<BillOverlayData | null>(null);
+  const [selectedProductId, setSelectedProductId] = useState<number | null>(null);
 
-  const handleSearch = async () => {
-    if (!query.trim()) {
+  // Suggestions state
+  const [suggestions, setSuggestions] = useState<SearchSuggestionsResponse | null>(null);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const [suggestionsLoading, setSuggestionsLoading] = useState(false);
+  const searchContainerRef = useRef<HTMLDivElement>(null);
+
+  // Debounced live suggestions
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (trimmed.length < 2) {
+      setSuggestions(null);
+      setShowSuggestions(false);
+      return;
+    }
+
+    const timer = setTimeout(async () => {
+      setSuggestionsLoading(true);
+      try {
+        const res = await api.get<SearchSuggestionsResponse>("/search/suggestions", {
+          params: { query: trimmed, limit: 5 },
+        });
+        setSuggestions(res.data);
+        setShowSuggestions(true);
+      } catch {
+        // Silently ignore suggestions error
+      } finally {
+        setSuggestionsLoading(false);
+      }
+    }, 250);
+
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  // Click outside to dismiss suggestions
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (searchContainerRef.current && !searchContainerRef.current.contains(event.target as Node)) {
+        setShowSuggestions(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, []);
+
+  const handleSearch = async (searchTerm?: string) => {
+    const term = (searchTerm ?? query).trim();
+    if (!term) {
       setError("Enter a search term to continue.");
       return;
     }
 
+    setShowSuggestions(false);
     setLoading(true);
     setError(null);
     setSearched(true);
 
     try {
       const response = await api.get<SearchResponse>("/search/global", {
-        params: { query: query.trim() },
+        params: { query: term },
       });
       setResults(response.data);
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : "Search request failed.";
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Search request failed.";
       setError(message);
       setResults(null);
     } finally {
-      loading;
       setLoading(false);
     }
   };
@@ -88,22 +144,170 @@ export default function SearchPage() {
     });
   };
 
+  const hasSuggestions =
+    suggestions &&
+    (suggestions.products.length > 0 ||
+      suggestions.stakeholders.length > 0 ||
+      suggestions.purchase_bills.length > 0);
+
   return (
     <div className="max-w-6xl mx-auto space-y-6 p-4 text-left">
       <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
         <div>
           <h1 className="text-4xl font-black tracking-tight uppercase">Global Search</h1>
-          <p className="text-muted-foreground text-sm font-bold uppercase opacity-50">Search customers, vendors, transactions and purchase bills</p>
+          <p className="text-muted-foreground text-sm font-bold uppercase opacity-50">
+            Search inventory products, customers, vendors, transactions and purchase bills
+          </p>
         </div>
-        <div className="flex flex-col md:flex-row gap-3 w-full md:w-auto">
-          <Input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search by name, bill number, transaction type, vendor or phone"
-            className="h-12 w-full md:w-[420px]"
-            onKeyDown={(event) => event.key === "Enter" && handleSearch()}
-          />
-          <Button onClick={handleSearch} disabled={loading} className="h-12 font-bold">
+        <div ref={searchContainerRef} className="relative flex flex-col md:flex-row gap-3 w-full md:w-auto">
+          <div className="relative w-full md:w-[460px]">
+            <Input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onFocus={() => {
+                if (hasSuggestions) setShowSuggestions(true);
+              }}
+              placeholder="Search products, customers, bills, transactions..."
+              className="h-12 w-full pr-10"
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  handleSearch();
+                } else if (event.key === "Escape") {
+                  setShowSuggestions(false);
+                }
+              }}
+            />
+            {suggestionsLoading && (
+              <div className="absolute right-3 top-3.5 text-xs text-muted-foreground animate-pulse">
+                ...
+              </div>
+            )}
+
+            {/* Quick Suggestions Dropdown */}
+            {showSuggestions && hasSuggestions && (
+              <div className="absolute left-0 right-0 top-14 z-50 rounded-xl border border-zinc-800 bg-zinc-950/95 p-2 shadow-2xl backdrop-blur-md">
+                <div className="max-h-96 overflow-y-auto space-y-3 p-1">
+                  {/* Products Section */}
+                  {suggestions.products.length > 0 && (
+                    <div>
+                      <p className="px-2 py-1 text-[10px] font-black uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <Package className="h-3 w-3 text-primary" /> Inventory Products
+                      </p>
+                      <div className="space-y-1">
+                        {suggestions.products.map((p) => (
+                          <div
+                            key={`sug-p-${p.id}`}
+                            className="flex items-center justify-between rounded-lg p-2 text-xs hover:bg-zinc-800/60 cursor-pointer transition"
+                            onClick={() => {
+                              setShowSuggestions(false);
+                              setSelectedProductId(p.id);
+                            }}
+                          >
+                            <div>
+                              <p className="font-bold text-zinc-100">
+                                {p.brand} {p.model_name}
+                              </p>
+                              <p className="text-[10px] font-mono text-zinc-400">
+                                Model: {p.model_no} {p.category_name && `• ${p.category_name}`}
+                              </p>
+                            </div>
+                            <div className="text-right">
+                              <Badge
+                                variant={p.current_stock > 5 ? "default" : "destructive"}
+                                className="text-[10px]"
+                              >
+                                Stock: {p.current_stock}
+                              </Badge>
+                              <p className="text-[10px] font-mono text-zinc-400 mt-0.5">
+                                ₹{p.cost_price.toLocaleString("en-IN")}
+                              </p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Stakeholders Section */}
+                  {suggestions.stakeholders.length > 0 && (
+                    <div>
+                      <p className="px-2 py-1 text-[10px] font-black uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <Users className="h-3 w-3 text-primary" /> Customers & Vendors
+                      </p>
+                      <div className="space-y-1">
+                        {suggestions.stakeholders.map((s) => (
+                          <div
+                            key={`sug-s-${s.id}`}
+                            className="flex items-center justify-between rounded-lg p-2 text-xs hover:bg-zinc-800/60 cursor-pointer transition"
+                            onClick={() => {
+                              setShowSuggestions(false);
+                              openLink(s.type === "VENDOR" ? `/vendors/${s.id}` : `/customers/${s.id}`);
+                            }}
+                          >
+                            <div>
+                              <p className="font-bold text-zinc-100">{s.name}</p>
+                              <p className="text-[10px] text-zinc-400">{s.phone_no || "No phone"}</p>
+                            </div>
+                            <div className="text-right">
+                              <Badge variant={s.type === "VENDOR" ? "secondary" : "outline"} className="text-[10px]">
+                                {s.type}
+                              </Badge>
+                              <p className="text-[10px] font-mono font-bold mt-0.5">
+                                Bal: ₹{s.balance.toLocaleString("en-IN")}
+                              </p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Purchase Bills Section */}
+                  {suggestions.purchase_bills.length > 0 && (
+                    <div>
+                      <p className="px-2 py-1 text-[10px] font-black uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                        <FileText className="h-3 w-3 text-primary" /> Purchase Bills
+                      </p>
+                      <div className="space-y-1">
+                        {suggestions.purchase_bills.map((b) => (
+                          <div
+                            key={`sug-b-${b.id}`}
+                            className="flex items-center justify-between rounded-lg p-2 text-xs hover:bg-zinc-800/60 cursor-pointer transition"
+                            onClick={() => {
+                              setQuery(b.bill_no);
+                              handleSearch(b.bill_no);
+                            }}
+                          >
+                            <div>
+                              <p className="font-bold text-zinc-100">Bill #{b.bill_no}</p>
+                              <p className="text-[10px] text-zinc-400">Vendor: {b.vendor_name || "Unknown"}</p>
+                            </div>
+                            <div className="text-right">
+                              <span className="font-mono text-xs font-bold text-zinc-200">
+                                ₹{b.total_amount.toLocaleString("en-IN")}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Footer hit Enter for all */}
+                  <div
+                    className="border-t border-zinc-800 pt-2 px-2 pb-1 text-center cursor-pointer hover:text-primary transition"
+                    onClick={() => handleSearch()}
+                  >
+                    <p className="text-[11px] font-bold text-muted-foreground hover:text-primary flex items-center justify-center gap-1">
+                      Press <kbd className="px-1.5 py-0.5 rounded bg-zinc-800 text-[10px] text-zinc-300">Enter</kbd> to view full results <ChevronRight className="h-3 w-3" />
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+          <Button onClick={() => handleSearch()} disabled={loading} className="h-12 font-bold px-6">
+            <Search className="h-4 w-4 mr-1.5" />
             {loading ? "Searching..." : "Search"}
           </Button>
         </div>
@@ -119,10 +323,101 @@ export default function SearchPage() {
 
       {searched && !loading && (
         <div className="space-y-6">
+          {/* 1. INVENTORY PRODUCTS SECTION */}
           <Card className="border-2">
             <CardHeader>
               <CardTitle className="text-lg font-black uppercase flex items-center gap-2">
-                <Users className="h-4 w-4" /> Stakeholders
+                <Package className="h-4 w-4" /> Inventory Products ({results?.products?.length || 0})
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              {results?.products && results.products.length > 0 ? (
+                <div className="overflow-x-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead className="text-[10px] uppercase">Product</TableHead>
+                        <TableHead className="text-[10px] uppercase">Model No</TableHead>
+                        <TableHead className="text-[10px] uppercase">Category</TableHead>
+                        <TableHead className="text-[10px] uppercase">Cost Price</TableHead>
+                        <TableHead className="text-[10px] uppercase">Min Sell Price</TableHead>
+                        <TableHead className="text-[10px] uppercase">Stock</TableHead>
+                        <TableHead className="text-[10px] uppercase text-right">Action</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {results.products.map((p) => (
+                        <TableRow
+                          key={p.id}
+                          className="hover:bg-muted/20 cursor-pointer"
+                          onClick={() => setSelectedProductId(p.id)}
+                        >
+                          <TableCell className="text-xs font-bold">
+                            <div className="flex items-center gap-2">
+                              {p.image_url ? (
+                                <img
+                                  src={resolveAssetUrl(p.image_url) || p.image_url}
+                                  alt={p.model_name}
+                                  className="h-8 w-8 rounded object-cover border"
+                                />
+                              ) : (
+                                <div className="h-8 w-8 rounded bg-muted/40 flex items-center justify-center text-[10px] text-muted-foreground">
+                                  N/A
+                                </div>
+                              )}
+                              <span>
+                                {p.brand} {p.model_name}
+                              </span>
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-xs font-mono">{p.model_no}</TableCell>
+                          <TableCell className="text-xs">{p.category_name || "Uncategorized"}</TableCell>
+                          <TableCell className="text-xs font-mono">₹{p.cost_price.toLocaleString("en-IN")}</TableCell>
+                          <TableCell className="text-xs font-mono">₹{p.min_selling_price.toLocaleString("en-IN")}</TableCell>
+                          <TableCell className="text-xs">
+                            <Badge
+                              variant={p.current_stock > 5 ? "default" : p.current_stock > 0 ? "secondary" : "destructive"}
+                              className="text-[10px] font-bold"
+                            >
+                              {p.current_stock} units
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-xs text-right" onClick={(e) => e.stopPropagation()}>
+                            <div className="flex justify-end gap-2">
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                className="text-[11px] font-bold"
+                                onClick={() => setSelectedProductId(p.id)}
+                              >
+                                View Details
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="text-[11px] font-bold"
+                                onClick={() => openLink(`/inventory?search=${encodeURIComponent(p.model_no || p.model_name)}`)}
+                              >
+                                In Inventory
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              ) : (
+                <p className="text-sm text-muted-foreground">No matching inventory products found.</p>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* 2. STAKEHOLDERS SECTION */}
+          <Card className="border-2">
+            <CardHeader>
+              <CardTitle className="text-lg font-black uppercase flex items-center gap-2">
+                <Users className="h-4 w-4" /> Stakeholders ({results?.stakeholders?.length || 0})
               </CardTitle>
             </CardHeader>
             <CardContent>
@@ -140,7 +435,7 @@ export default function SearchPage() {
                         </Badge>
                       </div>
                       <p className="text-[10px] mt-2 text-muted-foreground">{item.phone_no || "No phone"}</p>
-                      <p className="text-[10px] font-bold mt-2">Balance: ₹{item.balance.toLocaleString()}</p>
+                      <p className="text-[10px] font-bold mt-2">Balance: ₹{item.balance.toLocaleString("en-IN")}</p>
                       <div className="mt-4">
                         <Button variant="outline" size="sm" onClick={() => openLink(item.type === "VENDOR" ? `/vendors/${item.id}` : `/customers/${item.id}`)}>
                           View Profile
@@ -155,10 +450,11 @@ export default function SearchPage() {
             </CardContent>
           </Card>
 
+          {/* 3. TRANSACTIONS SECTION */}
           <Card className="border-2">
             <CardHeader>
               <CardTitle className="text-lg font-black uppercase flex items-center gap-2">
-                <Activity className="h-4 w-4" /> Transactions
+                <Activity className="h-4 w-4" /> Transactions ({results?.transactions?.length || 0})
               </CardTitle>
             </CardHeader>
             <CardContent>
@@ -180,7 +476,7 @@ export default function SearchPage() {
                           <TableCell className="text-xs font-mono">{new Date(txn.created_at).toLocaleDateString()}</TableCell>
                           <TableCell className="text-xs">{txn.type}</TableCell>
                           <TableCell className="text-xs">{txn.stakeholder_name || "Walk-in"}</TableCell>
-                          <TableCell className="text-xs">₹{txn.total_amount.toLocaleString()}</TableCell>
+                          <TableCell className="text-xs font-mono">₹{txn.total_amount.toLocaleString("en-IN")}</TableCell>
                           <TableCell className="text-xs">{txn.payment_mode}</TableCell>
                         </TableRow>
                       ))}
@@ -193,10 +489,11 @@ export default function SearchPage() {
             </CardContent>
           </Card>
 
+          {/* 4. PURCHASE BILLS SECTION */}
           <Card className="border-2">
             <CardHeader>
               <CardTitle className="text-lg font-black uppercase flex items-center gap-2">
-                <FileText className="h-4 w-4" /> Purchase Bills
+                <FileText className="h-4 w-4" /> Purchase Bills ({results?.purchase_bills?.length || 0})
               </CardTitle>
             </CardHeader>
             <CardContent>
@@ -249,13 +546,20 @@ export default function SearchPage() {
                                     <span className="font-mono text-xs font-bold text-zinc-400">
                                       ₹{(item.total_price || (item.quantity * item.unit_price)).toLocaleString("en-IN")}
                                     </span>
-                                    <Link
-                                      href={`/inventory?search=${encodeURIComponent(item.model_no || item.product_name || "")}`}
+                                    <button
+                                      type="button"
                                       className="text-[9px] font-bold uppercase tracking-wide text-primary/80 underline transition hover:text-primary"
-                                      onClick={(event) => event.stopPropagation()}
+                                      onClick={(event) => {
+                                        event.stopPropagation();
+                                        if (item.product_id) {
+                                          setSelectedProductId(item.product_id);
+                                        } else {
+                                          openLink(`/inventory?search=${encodeURIComponent(item.model_no || item.product_name || "")}`);
+                                        }
+                                      }}
                                     >
                                       Track Item
-                                    </Link>
+                                    </button>
                                   </div>
                                 </div>
                               );
@@ -276,6 +580,7 @@ export default function SearchPage() {
         </div>
       )}
 
+      {/* Bill / Invoice Details Overlay */}
       <BillOverlay
         transactionId={selectedTransactionId}
         onClose={() => {
@@ -283,6 +588,12 @@ export default function SearchPage() {
           setSelectedBillData(null);
         }}
         initialData={selectedBillData}
+      />
+
+      {/* Product Details & Movement History Overlay */}
+      <ProductCatalogueOverlay
+        productId={selectedProductId}
+        onClose={() => setSelectedProductId(null)}
       />
     </div>
   );

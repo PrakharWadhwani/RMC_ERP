@@ -1,12 +1,15 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { DownloadCloud, X, ImageIcon, Loader2 } from "lucide-react";
+import { DownloadCloud, X, ImageIcon, Loader2, Edit3, Check, Calendar } from "lucide-react";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card, CardContent } from "./ui/card";
 import { Separator } from "./ui/separator";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
+import { Input } from "./ui/input";
+import { Label } from "./ui/label";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "./ui/dialog";
 import api, { resolveAssetUrl } from "../lib/api";
 import type { BillOverlayData, BillOverlayItem } from "../lib/types";
 import ProductCatalogueOverlay from "./ProductCatalogueOverlay";
@@ -41,6 +44,82 @@ export default function BillOverlay({ transactionId, onClose, initialData }: Bil
   const [productImages, setProductImages] = useState<Record<number, string | null>>({});
   const [downloadState, setDownloadState] = useState<"idle" | "downloading">("idle");
   const [downloadMessage, setDownloadMessage] = useState<string | null>(null);
+
+  // Edit Bill / Transaction State
+  const [isEditing, setIsEditing] = useState(false);
+  const [editTotalAmount, setEditTotalAmount] = useState("");
+  const [editPaidAmount, setEditPaidAmount] = useState("");
+  const [editPaymentMode, setEditPaymentMode] = useState<"CASH" | "ONLINE">("CASH");
+  const [editDate, setEditDate] = useState("");
+  const [editBillNo, setEditBillNo] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  const openEditModal = () => {
+    if (!data) return;
+    setEditTotalAmount(data.total_amount.toString());
+    setEditPaidAmount(data.paid_amount.toString());
+    setEditPaymentMode(data.payment_mode === "ONLINE" ? "ONLINE" : "CASH");
+    const dStr = data.date ? new Date(data.date).toISOString().split("T")[0] : new Date().toISOString().split("T")[0];
+    setEditDate(dStr);
+    const descMatch = (data.description || "").match(/(?:bill|inv(?:oice)?)\s*#?\s*([a-zA-Z0-9\-_]+)/i);
+    setEditBillNo(descMatch ? descMatch[1] : "");
+    setIsEditing(true);
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!data || !transactionId) return;
+
+    try {
+      setSavingEdit(true);
+      const totalNum = parseFloat(editTotalAmount) || data.total_amount;
+      const paidNum = parseFloat(editPaidAmount) || 0;
+
+      if (data.type === "PURCHASE") {
+        const formData = new FormData();
+        formData.append("total_amount", totalNum.toString());
+        formData.append("paid_amount", paidNum.toString());
+        formData.append("payment_mode", editPaymentMode);
+        formData.append("purchase_date", editDate);
+        if (editBillNo.trim()) {
+          formData.append("bill_no", editBillNo.trim());
+        }
+
+        await api.put(`/purchases/${transactionId}`, formData, {
+          headers: { "Content-Type": "multipart/form-data" },
+        });
+      } else {
+        await api.put(`/transactions/${transactionId}`, {
+          total_amount: totalNum,
+          paid_amount: paidNum,
+          payment_mode: editPaymentMode,
+          created_at: editDate ? new Date(editDate).toISOString() : undefined,
+          bill_no: editBillNo.trim() || undefined,
+        });
+      }
+
+      // Update local state directly
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              total_amount: totalNum,
+              paid_amount: paidNum,
+              payment_mode: editPaymentMode,
+              date: editDate ? new Date(editDate).toISOString() : prev.date,
+              description: editBillNo ? `Purchase bill ${editBillNo}` : prev.description,
+            }
+          : null
+      );
+
+      setIsEditing(false);
+      alert("Record updated successfully!");
+    } catch (err: any) {
+      alert(err.response?.data?.detail || "Failed to update record.");
+    } finally {
+      setSavingEdit(false);
+    }
+  };
 
   // Track which product IDs we have already fetched images for,
   // so we never re-fetch and never trigger an infinite loop.
@@ -322,16 +401,27 @@ export default function BillOverlay({ transactionId, onClose, initialData }: Bil
                     {data?.date ? new Date(data.date).toLocaleString() : "Loading details..."}
                   </p>
                 </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  onClick={onClose}
-                  aria-label="Close transaction overlay"
-                  className="h-10 w-10 text-muted-foreground hover:text-white"
-                >
-                  <X className="h-5 w-5" />
-                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={openEditModal}
+                    className="h-9 px-3 text-xs font-black uppercase tracking-wider border-amber-500/50 bg-amber-500/10 text-amber-300 hover:bg-amber-500 hover:text-black gap-1.5 transition-all shadow-sm"
+                  >
+                    <Edit3 className="h-3.5 w-3.5 stroke-[2.5]" /> Edit Record
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    onClick={onClose}
+                    aria-label="Close transaction overlay"
+                    className="h-10 w-10 text-muted-foreground hover:text-white"
+                  >
+                    <X className="h-5 w-5" />
+                  </Button>
+                </div>
               </div>
 
               {/* Scrollable body */}
@@ -604,6 +694,114 @@ export default function BillOverlay({ transactionId, onClose, initialData }: Bil
           onClose={() => setActiveProductId(null)}
         />
       ) : null}
+
+      {/* Edit Record Modal Dialog */}
+      <Dialog open={isEditing} onOpenChange={setIsEditing}>
+        <DialogContent className="max-w-md bg-zinc-950 text-white border-2 border-white/10 z-[70]">
+          <DialogHeader>
+            <DialogTitle className="font-black uppercase flex items-center gap-2">
+              <Edit3 className="h-5 w-5 text-amber-400" /> Edit Record #{transactionId}
+            </DialogTitle>
+            <DialogDescription className="text-zinc-400">
+              Update amounts, paid status, bill reference number, or transaction date.
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handleSaveEdit} className="space-y-4 pt-3">
+            <div className="space-y-1.5">
+              <Label className="text-[10px] font-bold uppercase text-zinc-400">
+                Transaction / Bill Date
+              </Label>
+              <Input
+                type="date"
+                value={editDate}
+                onChange={(e) => setEditDate(e.target.value)}
+                className="font-mono font-bold text-sm bg-zinc-900 border-zinc-700"
+              />
+            </div>
+
+            {data?.type === "PURCHASE" && (
+              <div className="space-y-1.5">
+                <Label className="text-[10px] font-bold uppercase text-zinc-400">
+                  Bill Reference Number
+                </Label>
+                <Input
+                  value={editBillNo}
+                  onChange={(e) => setEditBillNo(e.target.value)}
+                  placeholder="e.g. INV-2024-001"
+                  className="font-mono font-bold text-sm bg-zinc-900 border-zinc-700"
+                />
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label className="text-[10px] font-bold uppercase text-zinc-400">
+                  Total Amount (₹)
+                </Label>
+                <Input
+                  type="number"
+                  step="any"
+                  value={editTotalAmount}
+                  onChange={(e) => setEditTotalAmount(e.target.value)}
+                  className="font-mono font-bold text-sm bg-zinc-900 border-zinc-700"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-[10px] font-bold uppercase text-zinc-400">
+                  Paid Amount (₹)
+                </Label>
+                <Input
+                  type="number"
+                  step="any"
+                  value={editPaidAmount}
+                  onChange={(e) => setEditPaidAmount(e.target.value)}
+                  className="font-mono font-bold text-sm bg-zinc-900 border-zinc-700"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label className="text-[10px] font-bold uppercase text-zinc-400">
+                Payment Mode
+              </Label>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  variant={editPaymentMode === "CASH" ? "default" : "outline"}
+                  onClick={() => setEditPaymentMode("CASH")}
+                  className="flex-1 font-bold text-xs"
+                >
+                  CASH
+                </Button>
+                <Button
+                  type="button"
+                  variant={editPaymentMode === "ONLINE" ? "default" : "outline"}
+                  onClick={() => setEditPaymentMode("ONLINE")}
+                  className="flex-1 font-bold text-xs"
+                >
+                  ONLINE
+                </Button>
+              </div>
+            </div>
+
+            <Button
+              type="submit"
+              disabled={savingEdit}
+              className="w-full h-11 font-black uppercase text-sm bg-amber-500 hover:bg-amber-400 text-black shadow-lg mt-2"
+            >
+              {savingEdit ? (
+                <>
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Saving Changes...
+                </>
+              ) : (
+                "Save & Recalculate Balances"
+              )}
+            </Button>
+          </form>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }
