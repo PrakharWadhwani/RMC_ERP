@@ -88,25 +88,29 @@ echo [OK] Production build completed successfully.
 echo.
 
 :: ============================================================
-::  PHASE 5 — Create Desktop Shortcut via VBScript (Auto-Sync Hook)
+::  PHASE 5 — Create Folder-Level Shortcut via VBScript (Auto-Sync Hook)
 :: ============================================================
 echo ==================================================
-echo   Phase 5: Creating Interactive Desktop Shortcut
+echo   Phase 5: Creating Interactive Shortcut
 echo ==================================================
 
 set LAUNCHER_BAT=%ROOT_DIR%launch_rainbow_erp.bat
+for %%I in ("%ROOT_DIR:~0,-1%") do set PARENT_DIR=%%~dpI
+if "%ROOT_DIR:~1%"==":\" set PARENT_DIR=%ROOT_DIR%
+if not exist "%PARENT_DIR%" set PARENT_DIR=%ROOT_DIR%
 
 :: Create the self-monitoring runtime controller engine script
 (
     echo @echo off
     echo title Rainbow ERP - Live Terminal Controller
+    echo set LAUNCH_ROOT=%%~dp0
     echo.
     echo echo [1/3] Starting Python API Server via Python Module...
-    echo cd /d "%BACKEND_DIR%"
+    echo cd /d "%%LAUNCH_ROOT%%backend"
     echo start "Rainbow ERP Backend API" python -m uvicorn main:app --host 127.0.0.1 --port 8000
     echo.
     echo echo [2/3] Starting Next.js Web Server...
-    echo cd /d "%CLIENT_DIR%"
+    echo cd /d "%%LAUNCH_ROOT%%client"
     echo start "Rainbow ERP Frontend" /b npm run start
     echo.
     echo echo [3/3] Waiting for servers to initialize...
@@ -114,7 +118,7 @@ set LAUNCHER_BAT=%ROOT_DIR%launch_rainbow_erp.bat
     echo.
     echo echo Launching Isolated Google Chrome Application Mode...
     echo :: Sandboxing the user profile ensures it doesn't require Chrome open in the background
-    echo start "RainbowERP_Instance" "chrome.exe" --app=http://localhost:3000 --user-data-dir="%TEMP%\RainbowChromeProfile"
+    echo start "RainbowERP_Instance" "chrome.exe" --app=http://localhost:3000 --user-data-dir="%%TEMP%%\RainbowChromeProfile"
     echo cls
     echo ============================================================
     echo   RAINBOW ERP IS ACTIVE AND RUNNING RUNNING...
@@ -136,7 +140,7 @@ set LAUNCHER_BAT=%ROOT_DIR%launch_rainbow_erp.bat
     echo.
     echo echo Chrome Window closure detected! Starting Auto-Sync...
     echo echo Syncing local changes to Google Cloud Sheets...
-    echo cd /d "%BACKEND_DIR%"
+    echo cd /d "%%LAUNCH_ROOT%%backend"
     echo python drive_sync.py --push
     echo.
     echo echo Terminating background server processes safely...
@@ -145,12 +149,11 @@ set LAUNCHER_BAT=%ROOT_DIR%launch_rainbow_erp.bat
     echo exit
 ) > "%LAUNCHER_BAT%"
 
-:: Build a temporary VBScript that creates the absolute desktop .lnk file
+:: Build a temporary VBScript that creates the .lnk file beside the RMC_ERP folder
 set VBS_FILE=%TEMP%\create_shortcut_rainbow_erp.vbs
 (
     echo Set WshShell = CreateObject^("WScript.Shell"^)
-    echo strDesktop = WshShell.SpecialFolders^("Desktop"^)
-    echo Set oShortcut = WshShell.CreateShortcut^(strDesktop ^& "\Rainbow ERP.lnk"^)
+    echo Set oShortcut = WshShell.CreateShortcut^("%PARENT_DIR%Rainbow ERP.lnk"^)
     echo oShortcut.TargetPath = "%LAUNCHER_BAT%"
     echo oShortcut.WorkingDirectory = "%ROOT_DIR%"
     echo oShortcut.WindowStyle = 1
@@ -161,12 +164,12 @@ set VBS_FILE=%TEMP%\create_shortcut_rainbow_erp.vbs
     echo oShortcut.Save
 ) > "%VBS_FILE%"
 
-:: Execute the VBScript to place the shortcut on the desktop
+:: Execute the VBScript to place the shortcut beside the project folder
 cscript //nologo "%VBS_FILE%"
 del "%VBS_FILE%" 2>nul
 
-if exist "%USERPROFILE%\Desktop\Rainbow ERP.lnk" (
-    echo [OK] Desktop shortcut "Rainbow ERP" created successfully!
+if exist "%PARENT_DIR%Rainbow ERP.lnk" (
+    echo [OK] Shortcut "Rainbow ERP.lnk" created at "%PARENT_DIR%"!
 ) else (
     echo [WARNING] Shortcut creation may have failed.
 )
@@ -193,7 +196,7 @@ echo ==================================================
 echo   Rainbow ERP is now completely configured!
 echo ==================================================
 echo.
-echo A desktop shortcut "Rainbow ERP" has been placed on your Desktop.
-echo Please double-click the shortcut on the Desktop to start the app!
+echo A shortcut "Rainbow ERP" has been placed beside your Rainbow ERP folder (%PARENT_DIR%).
+echo Please double-click that shortcut to start the app!
 echo.
 pause

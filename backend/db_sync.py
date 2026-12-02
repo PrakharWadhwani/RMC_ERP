@@ -68,12 +68,14 @@ def sync_db_to_csv(db_session):
             column_names = [column.name for column in model.__table__.columns]
             rows = db_session.query(model).all()
             csv_path = os.path.join(CSV_DIR, filename)
+            tmp_path = f"{csv_path}.tmp"
 
-            with open(csv_path, "w", newline="", encoding="utf-8") as fh:
+            with open(tmp_path, "w", newline="", encoding="utf-8") as fh:
                 writer = csv.writer(fh)
                 writer.writerow(column_names)
                 for row in rows:
                     writer.writerow([_normalize_value(getattr(row, name)) for name in column_names])
+            os.replace(tmp_path, csv_path)
         except Exception as exc:
             print(f"[SYNC ENGINE LOG] CSV export skipped for {model.__tablename__}: {exc}")
 

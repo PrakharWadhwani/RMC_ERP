@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 
-from database import engine, Base, SessionLocal
+from database import engine, Base, SessionLocal, start_csv_sync_worker, stop_and_flush_csv_sync
 from db_sync import sync_csv_to_db
 # Correct imports for your separated structure
 from routers import inventory, sales, purchase, dashboard, customers, vendors, finances, salary, search
@@ -97,3 +97,10 @@ def startup_restore_from_csv():
         print(f"[SYNC ENGINE LOG] Startup restore skipped: {e}")
     finally:
         db.close()
+
+    start_csv_sync_worker()
+
+
+@app.on_event("shutdown")
+def shutdown_flush_csv():
+    stop_and_flush_csv_sync()
