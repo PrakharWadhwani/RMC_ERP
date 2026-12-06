@@ -122,7 +122,7 @@ export default function DashboardPage() {
           <Link href="/sales" className="block">
             <Button variant="outline" className="h-36 w-full flex-col gap-4 rounded-2xl border-2 text-lg bg-gradient-to-br from-background to-primary/5 transition-all duration-200 hover:-translate-y-1 hover:border-primary hover:shadow-lg rmc-quick-action">
               <ShoppingCart className="h-8 w-8 text-primary" />
-              <span className="font-bold uppercase">Quick Sale</span>
+              <span className="font-bold uppercase">Sales</span>
             </Button>
           </Link>
           <Link href="/purchases" className="block">
@@ -134,7 +134,7 @@ export default function DashboardPage() {
           <Link href="/inventory" className="block">
             <Button variant="outline" className="h-36 w-full flex-col gap-4 rounded-2xl border-2 text-lg bg-gradient-to-br from-background to-amber-500/5 transition-all duration-200 hover:-translate-y-1 hover:border-primary hover:shadow-lg rmc-quick-action">
               <Package className="h-8 w-8 text-primary" />
-              <span className="font-bold uppercase">Inventory</span>
+              <span className="font-bold uppercase">Stocks</span>
             </Button>
           </Link>
           <Link href="/customers" className="block">

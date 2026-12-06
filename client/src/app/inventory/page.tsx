@@ -19,6 +19,7 @@ import {
   ChevronRight,
   Folder,
   Layers,
+  Calendar,
 } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
@@ -80,6 +81,7 @@ function InventoryContent() {
   const [costPrice, setCostPrice] = useState("");
   const [minSellingPrice, setMinSellingPrice] = useState("");
   const [currentStock, setCurrentStock] = useState("");
+  const [addedDate, setAddedDate] = useState(() => new Date().toISOString().split("T")[0]);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [savingProduct, setSavingProduct] = useState(false);
 
@@ -187,6 +189,7 @@ function InventoryContent() {
     setCostPrice("");
     setCurrentStock("");
     setMinSellingPrice("");
+    setAddedDate(new Date().toISOString().split("T")[0]);
     setSelectedFile(null);
     setProdDialogOpen(true);
   };
@@ -201,6 +204,7 @@ function InventoryContent() {
     setCostPrice(p.cost_price.toString());
     setMinSellingPrice(p.min_selling_price?.toString() || "0");
     setCurrentStock("0");
+    setAddedDate(new Date().toISOString().split("T")[0]);
     setSelectedFile(null);
     setProdDialogOpen(true);
   };
@@ -215,6 +219,7 @@ function InventoryContent() {
     setCostPrice(p.cost_price.toString());
     setMinSellingPrice(p.min_selling_price?.toString() || "0");
     setCurrentStock(p.current_stock.toString());
+    setAddedDate(p.added_date ? String(p.added_date).slice(0, 10) : new Date().toISOString().split("T")[0]);
     setSelectedFile(null);
     setProdDialogOpen(true);
   };
@@ -240,8 +245,13 @@ function InventoryContent() {
       formData.append("category_id", categoryId);
 
       formData.append("cost_price", costPrice.trim() !== "" ? costPrice : "0");
-      formData.append("min_selling_price", minSellingPrice.trim() !== "" ? minSellingPrice : "0");
+      if (minSellingPrice.trim() !== "") {
+        formData.append("min_selling_price", minSellingPrice);
+      } else if (editMode) {
+        formData.append("min_selling_price", costPrice.trim() !== "" ? costPrice : "0");
+      }
       formData.append("current_stock", currentStock.trim() !== "" ? currentStock : "0");
+      formData.append("added_date", addedDate || new Date().toISOString().split("T")[0]);
 
       if (selectedFile) {
         formData.append("file", selectedFile);
@@ -328,7 +338,7 @@ function InventoryContent() {
       {/* HEADER SECTION */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
-          <h1 className="text-4xl font-black tracking-tight uppercase">Inventory Management</h1>
+          <h1 className="text-4xl font-black tracking-tight uppercase">Stocks</h1>
           <p className="text-muted-foreground text-sm font-bold uppercase opacity-50">
             Stock, Categories, and Item Pricing
           </p>
@@ -498,7 +508,7 @@ function InventoryContent() {
           <div>
             Showing:{" "}
             <span className="text-white">
-              {currentCategory ? currentCategory.name : "All Inventory"}
+              {currentCategory ? currentCategory.name : "All Stocks"}
             </span>{" "}
             <span className="font-mono text-[10px] text-zinc-500">
               ({products.length} products)
@@ -521,6 +531,7 @@ function InventoryContent() {
             <TableRow>
               <TableHead className="font-black uppercase text-[10px]">Product</TableHead>
               <TableHead className="font-black uppercase text-[10px]">Category</TableHead>
+              <TableHead className="font-black uppercase text-[10px]">Date</TableHead>
               <TableHead className="font-black uppercase text-[10px] text-center">Stock</TableHead>
               <TableHead className="font-black uppercase text-[10px] text-right">Cost Price</TableHead>
               <TableHead className="w-[50px]"></TableHead>
@@ -529,13 +540,13 @@ function InventoryContent() {
           <TableBody>
             {loading ? (
               <TableRow>
-                <TableCell colSpan={5} className="h-32 text-center">
+                <TableCell colSpan={6} className="h-32 text-center">
                   <Loader2 className="mx-auto h-6 w-6 animate-spin text-muted-foreground" />
                 </TableCell>
               </TableRow>
             ) : products.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={5} className="h-32 text-center text-muted-foreground italic font-bold">
+                <TableCell colSpan={6} className="h-32 text-center text-muted-foreground italic font-bold">
                   No products found {currentCategory ? `in ${currentCategory.name}` : ""}.
                 </TableCell>
               </TableRow>
@@ -590,6 +601,9 @@ function InventoryContent() {
                         {catName}
                       </Badge>
                     </TableCell>
+                    <TableCell className="text-xs font-mono text-muted-foreground">
+                      {p.added_date ? new Date(p.added_date).toLocaleDateString("en-IN") : "—"}
+                    </TableCell>
                     <TableCell className="text-center">{getStockBadge(p.current_stock)}</TableCell>
                     <TableCell className="text-right font-mono font-black text-sm">
                       ₹{p.cost_price.toLocaleString("en-IN")}
@@ -631,7 +645,7 @@ function InventoryContent() {
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle className="font-black uppercase">
-              {editMode ? "Edit Product" : "Add New Product"}
+              {editMode ? "Edit Stock" : "Add New Stock"}
             </DialogTitle>
             <DialogDescription>
               Enter item details. Fill any identifier you have (Name, Number, or Brand).
@@ -705,28 +719,41 @@ function InventoryContent() {
                 />
               </div>
               <div className="space-y-1.5">
-                <Label className="text-[10px] font-bold uppercase text-muted-foreground">Min Sell Price (₹)</Label>
+                <Label className="text-[10px] font-bold uppercase text-muted-foreground">Min Sell Price (₹ — Defaults to Cost)</Label>
                 <Input
                   type="number"
                   value={minSellingPrice}
                   onChange={(e) => setMinSellingPrice(e.target.value)}
-                  placeholder="0.00"
+                  placeholder={costPrice.trim() || "0.00"}
                   className="font-mono font-bold"
                 />
               </div>
             </div>
 
-            <div className="space-y-1.5">
-              <Label className="text-[10px] font-bold uppercase text-muted-foreground">
-                {editMode ? "Manual Stock Adjust" : "Initial Stock Quantity"}
-              </Label>
-              <Input
-                type="number"
-                value={currentStock}
-                onChange={(e) => setCurrentStock(e.target.value)}
-                placeholder="0"
-                className="font-mono font-bold"
-              />
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <Label className="text-[10px] font-bold uppercase text-muted-foreground">
+                  {editMode ? "Manual Stock Adjust" : "Initial Stock Quantity"}
+                </Label>
+                <Input
+                  type="number"
+                  value={currentStock}
+                  onChange={(e) => setCurrentStock(e.target.value)}
+                  placeholder="0"
+                  className="font-mono font-bold"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-[10px] font-bold uppercase text-muted-foreground flex items-center gap-1">
+                  <Calendar className="h-3 w-3 text-primary" /> Date
+                </Label>
+                <Input
+                  type="date"
+                  value={addedDate}
+                  onChange={(e) => setAddedDate(e.target.value)}
+                  className="font-mono font-bold text-sm"
+                />
+              </div>
             </div>
 
             <div className="space-y-1.5">
@@ -782,7 +809,7 @@ function InventoryContent() {
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle className="font-black uppercase">Create Category</DialogTitle>
-            <DialogDescription>Add a new category or sub-category to organize inventory</DialogDescription>
+            <DialogDescription>Add a new category or sub-category to organize stocks</DialogDescription>
           </DialogHeader>
           <div className="space-y-4 pt-4">
             <div className="space-y-2">

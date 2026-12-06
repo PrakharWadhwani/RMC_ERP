@@ -90,6 +90,7 @@ export default function PurchasesPage() {
   const [quickCategoryId, setQuickCategoryId] = useState("");
   const [quickCostPrice, setQuickCostPrice] = useState("");
   const [quickQty, setQuickQty] = useState("1");
+  const [quickDate, setQuickDate] = useState<string>(todayStr);
   const [creatingQuickItem, setCreatingQuickItem] = useState(false);
 
   // Submitting
@@ -203,6 +204,7 @@ export default function PurchasesPage() {
       formData.append("category_id", quickCategoryId);
       formData.append("cost_price", costNum.toString());
       formData.append("current_stock", "0"); // Purchase transaction will increment it properly
+      formData.append("added_date", quickDate || purchaseDate || todayStr);
 
       const res = await api.post("/inventory/products/", formData, {
         headers: { "Content-Type": "multipart/form-data" },
@@ -233,6 +235,7 @@ export default function PurchasesPage() {
       setQuickModelNo("");
       setQuickCostPrice("");
       setQuickQty("1");
+      setQuickDate(purchaseDate || todayStr);
       setQuickItemDialogOpen(false);
     } catch (err: any) {
       alert(err.response?.data?.detail || "Failed to create quick item.");
@@ -436,7 +439,15 @@ export default function PurchasesPage() {
             <span className="text-[10px] font-black uppercase text-muted-foreground">Select Product or Create New</span>
 
             {/* QUICK ITEM GENERATOR BUTTON */}
-            <Dialog open={quickItemDialogOpen} onOpenChange={setQuickItemDialogOpen}>
+            <Dialog
+              open={quickItemDialogOpen}
+              onOpenChange={(isOpen) => {
+                setQuickItemDialogOpen(isOpen);
+                if (isOpen) {
+                  setQuickDate(purchaseDate || todayStr);
+                }
+              }}
+            >
               <DialogTrigger asChild>
                 <Button
                   size="sm"
@@ -448,7 +459,7 @@ export default function PurchasesPage() {
               <DialogContent className="max-w-md">
                 <DialogHeader>
                   <DialogTitle className="font-black uppercase flex items-center gap-2">
-                    <PackagePlus className="h-5 w-5 text-emerald-500" /> Quick Add New Product to Inventory
+                    <PackagePlus className="h-5 w-5 text-emerald-500" /> Quick Add New Product to Stocks
                   </DialogTitle>
                   <DialogDescription>
                     Bought a new item not yet in system? Create it now — it will be added to your purchase cart immediately!
@@ -507,7 +518,7 @@ export default function PurchasesPage() {
                     </select>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-3 gap-3">
                     <div className="space-y-1">
                       <Label className="text-[10px] font-bold uppercase text-muted-foreground">Cost Price (₹)</Label>
                       <Input
@@ -519,7 +530,7 @@ export default function PurchasesPage() {
                       />
                     </div>
                     <div className="space-y-1">
-                      <Label className="text-[10px] font-bold uppercase text-muted-foreground">Quantity Purchased</Label>
+                      <Label className="text-[10px] font-bold uppercase text-muted-foreground">Qty Purchased</Label>
                       <Input
                         type="number"
                         min="1"
@@ -527,6 +538,17 @@ export default function PurchasesPage() {
                         onChange={(e) => setQuickQty(e.target.value)}
                         placeholder="1"
                         className="font-mono font-bold"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[10px] font-bold uppercase text-muted-foreground flex items-center gap-1">
+                        <Calendar className="h-3 w-3 text-primary" /> Date
+                      </Label>
+                      <Input
+                        type="date"
+                        value={quickDate}
+                        onChange={(e) => setQuickDate(e.target.value)}
+                        className="font-mono font-bold text-xs"
                       />
                     </div>
                   </div>
@@ -538,7 +560,7 @@ export default function PurchasesPage() {
                   >
                     {creatingQuickItem ? (
                       <>
-                        <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Adding to Inventory & Cart...
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Adding to Stocks & Cart...
                       </>
                     ) : (
                       "Create & Add Directly to Purchase Cart"
@@ -555,7 +577,7 @@ export default function PurchasesPage() {
                 <PopoverTrigger asChild>
                   <Button variant="outline" className="w-full justify-between h-12 text-base border-2 font-bold">
                     {loading
-                      ? "Syncing inventory..."
+                      ? "Syncing stocks..."
                       : selectedProduct
                       ? `${selectedProduct.brand ? selectedProduct.brand + " " : ""}${selectedProduct.model_name || ""}${selectedProduct.model_no ? " (" + selectedProduct.model_no + ")" : ""}`
                       : "Search Existing Product to Add..."}

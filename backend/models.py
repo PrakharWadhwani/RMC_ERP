@@ -27,6 +27,7 @@ class Product(Base):
     # NEW: Safety feature to warn if selling too cheap
     min_selling_price = Column(Float, default=0.0)
     image_url = Column(String, nullable=True)
+    added_date = Column(DateTime, default=datetime.datetime.utcnow, nullable=True)
 
     stock_logs = relationship("StockLog", back_populates="product")
 

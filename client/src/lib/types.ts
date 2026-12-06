@@ -15,6 +15,7 @@ export interface Product {
   cost_price: number;
   min_selling_price: number;
   image_url?: string | null;
+  added_date?: string | null;
 }
 
 export interface Category {

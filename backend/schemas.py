@@ -28,6 +28,7 @@ class ProductBase(BaseModel):
     cost_price: float = 0.0
     min_selling_price: float = 0.0 # Safety feature
     image_url: Optional[str] = None
+    added_date: Optional[datetime] = None
 
     @validator("image_url", pre=True, always=True)
     def normalize_image_url(cls, value):
@@ -48,6 +49,7 @@ class ProductUpdate(BaseModel):
     cost_price: Optional[float] = None
     min_selling_price: Optional[float] = None
     image_url: Optional[str] = None
+    added_date: Optional[datetime] = None
 
 class ProductResponse(ProductBase, ORMBase):
     id: int

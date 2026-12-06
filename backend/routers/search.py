@@ -18,6 +18,7 @@ def _product_payload(product: models.Product, category_name: str | None = None):
         "category_id": product.category_id,
         "category_name": category_name,
         "image_url": product.image_url,
+        "added_date": product.added_date,
     }
 
 

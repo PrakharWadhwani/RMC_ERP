@@ -170,7 +170,7 @@ export default function SalesPage() {
     <div className="max-w-6xl mx-auto space-y-6 p-4 text-left">
       <div className="flex justify-between items-end">
         <div>
-          <h1 className="text-4xl font-black tracking-tight uppercase italic">Quick Sale</h1>
+          <h1 className="text-4xl font-black tracking-tight uppercase italic">Sales</h1>
           <p className="text-muted-foreground text-sm font-bold uppercase opacity-50">Retail POS Interface</p>
         </div>
         <div className="flex items-center gap-2">

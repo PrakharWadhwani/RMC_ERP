@@ -24,10 +24,10 @@ import { useAuthStore } from "../../store/useAuthStore";
 const menuItems = [
   { name: "Dashboard", icon: LayoutDashboard, path: "/" },
   { name: "Search", icon: Search, path: "/search" },
-  { name: "Quick Sale", icon: ShoppingCart, path: "/sales" },
+  { name: "Sales", icon: ShoppingCart, path: "/sales" },
   { name: "Purchases", icon: Receipt, path: "/purchases" },
   { name: "All Bills", icon: FileSpreadsheet, path: "/bills" },
-  { name: "Inventory", icon: Package, path: "/inventory" },
+  { name: "Stocks", icon: Package, path: "/inventory" },
   { name: "Customers", icon: Users, path: "/customers" },
   { name: "Vendors", icon: Truck, path: "/vendors" },
   { name: "Finances", icon: Wallet, path: "/finances" },

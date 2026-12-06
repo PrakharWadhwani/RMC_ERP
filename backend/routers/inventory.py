@@ -1,6 +1,7 @@
 import os
 import shutil
 import uuid
+import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form
 from sqlalchemy.orm import Session
 import models, database, schemas, auth
@@ -95,6 +96,18 @@ def delete_category(
 
 # --- PRODUCT MANAGEMENT & DIRECT MOBILE IMAGE UPLOADS ---
 
+def _parse_added_date(date_str: Optional[str]) -> datetime.datetime:
+    """Parse YYYY-MM-DD or ISO date string, falling back to current UTC time."""
+    if date_str and date_str.strip():
+        try:
+            if "T" in date_str:
+                return datetime.datetime.fromisoformat(date_str.replace("Z", "+00:00")).replace(tzinfo=None)
+            return datetime.datetime.strptime(date_str.strip(), "%Y-%m-%d")
+        except Exception:
+            pass
+    return datetime.datetime.utcnow()
+
+
 @router.post("/products/", response_model=schemas.ProductResponse)
 def create_product(
     brand: Optional[str] = Form(None),
@@ -103,7 +116,8 @@ def create_product(
     category_id: int = Form(...),
     current_stock: Optional[int] = Form(0),
     cost_price: Optional[float] = Form(0.0),
-    min_selling_price: Optional[float] = Form(0.0),
+    min_selling_price: Optional[float] = Form(None),
+    added_date: Optional[str] = Form(None),
     file: Optional[UploadFile] = File(None),
     db: Session = Depends(database.get_db),
     current_user: models.User = Depends(auth.get_current_user)
@@ -136,11 +150,13 @@ def create_product(
     # Fallbacks for Form data parameters
     stock_val = current_stock if current_stock is not None else 0
     cost_val = cost_price if cost_price is not None else 0.0
-    min_sell_val = min_selling_price if min_selling_price is not None else 0.0
+    min_sell_val = min_selling_price if min_selling_price is not None else cost_val
 
     image_url = None
     if file and file.filename:
         image_url = _save_uploaded_image(file, final_no)
+
+    parsed_date = _parse_added_date(added_date)
 
     new_product = models.Product(
         brand=clean_brand,
@@ -150,7 +166,8 @@ def create_product(
         current_stock=stock_val,
         cost_price=cost_val,
         min_selling_price=min_sell_val,
-        image_url=image_url
+        image_url=image_url,
+        added_date=parsed_date
     )
     db.add(new_product)
     db.flush()
@@ -158,7 +175,8 @@ def create_product(
     log_entry = models.StockLog(
         product_id=new_product.id,
         change_amount=stock_val,
-        reason="INITIAL_STOCK_ENTRY"
+        reason="INITIAL_STOCK_ENTRY",
+        timestamp=parsed_date
     )
     db.add(log_entry)
     
@@ -206,6 +224,7 @@ def update_product_stock_or_price(
     current_stock: Optional[int] = Form(None),
     cost_price: Optional[float] = Form(None),
     min_selling_price: Optional[float] = Form(None),
+    added_date: Optional[str] = Form(None),
     file: Optional[UploadFile] = File(None),
     db: Session = Depends(database.get_db),
     current_user: models.User = Depends(auth.get_current_user)
@@ -221,6 +240,8 @@ def update_product_stock_or_price(
     if current_stock is not None: product.current_stock = current_stock
     if cost_price is not None: product.cost_price = cost_price
     if min_selling_price is not None: product.min_selling_price = min_selling_price
+    if added_date is not None and added_date.strip():
+        product.added_date = _parse_added_date(added_date)
     
     if file and file.filename:
         product.image_url = _save_uploaded_image(file, product.model_no)

@@ -88,6 +88,17 @@ def startup_restore_from_csv():
     except Exception as e:
         print(f"[STARTUP] salary_advances migration skipped: {e}")
 
+    # Ensure products has the added_date column (migration for existing DBs)
+    try:
+        from sqlalchemy import text
+        with engine.begin() as conn:
+            columns = conn.execute(text("PRAGMA table_info(products)")).fetchall()
+            if not any(row[1] == "added_date" for row in columns):
+                conn.execute(text("ALTER TABLE products ADD COLUMN added_date DATETIME"))
+                print("[STARTUP] Added added_date column to products table")
+    except Exception as e:
+        print(f"[STARTUP] products migration skipped: {e}")
+
     db = SessionLocal()
     try:
         sync_csv_to_db(db)
