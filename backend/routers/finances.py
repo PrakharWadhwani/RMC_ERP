@@ -41,6 +41,8 @@ def _get_or_init_system_balance(db: Session):
 
 
 def _cash_flow_direction_for_transaction(transaction: models.Transaction):
+    if transaction.type == "EXCHANGE":
+        return "INWARD" if (transaction.cash_paid or 0.0) >= 0 else "OUTWARD"
     if transaction.type == "SALE":
         return "INWARD"
     return "OUTWARD"
@@ -91,6 +93,29 @@ def _build_profit_report(period: str, db: Session):
             continue
         sale_totals[bucket]["revenue"] += item.unit_price * item.quantity
         sale_totals[bucket]["gross_profit"] += (item.unit_price - item.cost_price_at_sale) * item.quantity
+
+    exchange_bills = db.query(models.ExchangeBill).options(
+        joinedload(models.ExchangeBill.items)
+    ).all()
+    for exchange in exchange_bills:
+        if not exchange.exchange_date:
+            continue
+        bucket = _get_bucket_label(exchange.exchange_date, period)
+        if bucket not in buckets:
+            continue
+        cash_net = (exchange.cash_taken or 0.0) - (exchange.cash_given or 0.0)
+        returned_cost = sum(
+            item.cost_price * item.quantity
+            for item in exchange.items
+            if item.direction == "RETURNED"
+        )
+        given_cost = sum(
+            item.cost_price * item.quantity
+            for item in exchange.items
+            if item.direction == "GIVEN"
+        )
+        sale_totals[bucket]["revenue"] += cash_net
+        sale_totals[bucket]["gross_profit"] += cash_net + returned_cost - given_cost
 
     expenses = db.query(models.Expense).all()
     for expense in expenses:
@@ -179,6 +204,24 @@ def get_daily_profit(
         item.unit_price * item.quantity
         for item in sale_items_today
     )
+
+    exchange_bills_today = db.query(models.ExchangeBill).options(
+        joinedload(models.ExchangeBill.items)
+    ).filter(func.date(models.ExchangeBill.exchange_date) == today).all()
+    for exchange in exchange_bills_today:
+        cash_net = (exchange.cash_taken or 0.0) - (exchange.cash_given or 0.0)
+        returned_cost = sum(
+            item.cost_price * item.quantity
+            for item in exchange.items
+            if item.direction == "RETURNED"
+        )
+        given_cost = sum(
+            item.cost_price * item.quantity
+            for item in exchange.items
+            if item.direction == "GIVEN"
+        )
+        total_revenue += cash_net
+        gross_profit += cash_net + returned_cost - given_cost
 
     # Total Expenses today
     total_expenses = db.query(func.sum(models.Expense.amount)).filter(
@@ -325,17 +368,30 @@ def get_global_ledger(
         .all()
     )
     expenses = db.query(models.Expense).order_by(models.Expense.timestamp.desc()).limit(50).all()
+    repayments = (
+        db.query(models.DebtRepayment)
+        .options(joinedload(models.DebtRepayment.stakeholder))
+        .order_by(models.DebtRepayment.created_at.desc())
+        .limit(50)
+        .all()
+    )
     
     ledger_entries = []
     for t in transactions:
         direction = _cash_flow_direction_for_transaction(t)
+        is_exchange = t.type == "EXCHANGE"
+        exchange_cash_net = float(t.cash_paid or 0.0) if is_exchange else None
         ledger_entries.append({
             "id": f"txn_{t.id}",
             "type": t.type,
-            "amount": t.total_amount,
-            "net_amount": t.total_amount if direction == "INWARD" else -t.total_amount,
+            "amount": abs(exchange_cash_net) if is_exchange else t.total_amount,
+            "net_amount": exchange_cash_net if is_exchange else (
+                t.total_amount if direction == "INWARD" else -t.total_amount
+            ),
             "direction": direction,
-            "paid": t.paid_amount,
+            "paid": exchange_cash_net if is_exchange else t.paid_amount,
+            "cash_paid": t.cash_paid or 0.0,
+            "online_paid": t.online_paid or 0.0,
             "mode": t.payment_mode,
             "date": t.created_at,
             "description": f"{t.type} {'from' if direction == 'INWARD' else 'to'} {t.stakeholder.name if t.stakeholder else 'Unknown Stakeholder'}"
@@ -351,6 +407,23 @@ def get_global_ledger(
             "mode": e.payment_mode,
             "date": e.timestamp,
             "description": e.item
+        })
+    for r in repayments:
+        is_inward = r.direction == "RECEIVABLE_REPAID"
+        direction = "INWARD" if is_inward else "OUTWARD"
+        sname = r.stakeholder.name if r.stakeholder else "Stakeholder"
+        ledger_entries.append({
+            "id": f"rep_{r.id}",
+            "type": "DEBT_REPAYMENT",
+            "amount": r.amount,
+            "net_amount": r.amount if is_inward else -r.amount,
+            "direction": direction,
+            "paid": r.amount,
+            "cash_paid": r.cash_amount or 0.0,
+            "online_paid": r.online_amount or 0.0,
+            "mode": r.payment_mode,
+            "date": r.created_at,
+            "description": f"Debt repayment {'from' if is_inward else 'to'} {sname}" + (f" ({r.note})" if r.note else "")
         })
         
     ledger_entries.sort(key=lambda x: x["date"], reverse=True)
@@ -408,8 +481,8 @@ def _compute_stock_metrics_for_period(period: str, period_key: str, db: Session)
 
     # Current stock live
     prod_stats = db.query(
-        func.sum(models.Product.cost_price * models.Product.current_stock),
-        func.sum(models.Product.current_stock)
+        func.sum(models.ProductBatch.unit_cost * models.ProductBatch.quantity_remaining),
+        func.sum(models.ProductBatch.quantity_remaining)
     ).first()
     curr_val = round(float(prod_stats[0] or 0.0), 2)
     curr_units = int(prod_stats[1] or 0)
@@ -430,6 +503,21 @@ def _compute_stock_metrics_for_period(period: str, period_key: str, db: Session)
     )
     sold_val = round(float(sold_stats[0] or 0.0), 2)
     sold_units = int(sold_stats[1] or 0)
+
+    exchange_items = (
+        db.query(models.ExchangeBillItem)
+        .join(models.ExchangeBill, models.ExchangeBillItem.exchange_id == models.ExchangeBill.id)
+        .filter(
+            models.ExchangeBill.exchange_date >= start_dt,
+            models.ExchangeBill.exchange_date < end_dt,
+        )
+        .all()
+    )
+    for item in exchange_items:
+        multiplier = 1 if item.direction == "GIVEN" else -1
+        sold_val += multiplier * item.unit_price * item.quantity
+        sold_units += multiplier * item.quantity
+    sold_val = round(sold_val, 2)
 
     # Bought in range
     bought_stats = (
@@ -458,16 +546,23 @@ def _compute_stock_metrics_for_period(period: str, period_key: str, db: Session)
     }
 
 
-def refresh_stock_value_cache(db: Session):
+def refresh_stock_value_cache(db: Session, additional_dates: Optional[List[datetime]] = None):
     try:
         now = datetime.utcnow()
-        today_key = now.strftime("%Y-%m-%d")
-        month_key = now.strftime("%Y-%m")
-        year_key = now.strftime("%Y")
+        cache_periods = {
+            ("day", now.strftime("%Y-%m-%d")),
+            ("month", now.strftime("%Y-%m")),
+            ("year", now.strftime("%Y")),
+        }
+        for value in additional_dates or []:
+            cache_periods.add(("day", value.strftime("%Y-%m-%d")))
+            cache_periods.add(("month", value.strftime("%Y-%m")))
+            cache_periods.add(("year", value.strftime("%Y")))
 
-        for p_type, p_key in [("day", today_key), ("month", month_key), ("year", year_key)]:
+        for p_type, p_key in sorted(cache_periods):
             data = _compute_stock_metrics_for_period(p_type, p_key, db)
             cache_entry = db.query(models.StockValueCache).filter(
+                models.StockValueCache.period_type == p_type,
                 models.StockValueCache.period_key == p_key
             ).first()
             if not cache_entry:

@@ -6,6 +6,9 @@ from typing import List
 router = APIRouter(prefix="/customers", tags=["customers"])
 
 
+from routers.repayments import serialize_repayment
+
+
 def _build_transaction_payload(transaction: models.Transaction, db: Session):
     item_rows = (
         db.query(models.TransactionItem, models.Product.model_name)
@@ -23,6 +26,14 @@ def _build_transaction_payload(transaction: models.Transaction, db: Session):
             "unit_price": item.unit_price,
         })
 
+    cash_val = float(transaction.cash_paid or 0.0)
+    online_val = float(transaction.online_paid or 0.0)
+    if cash_val == 0.0 and online_val == 0.0 and (transaction.paid_amount or 0.0) > 0:
+        if (transaction.payment_mode or "CASH").upper() == "ONLINE":
+            online_val = float(transaction.paid_amount)
+        else:
+            cash_val = float(transaction.paid_amount)
+
     return {
         "id": transaction.id,
         "stakeholder_id": transaction.stakeholder_id,
@@ -30,6 +41,8 @@ def _build_transaction_payload(transaction: models.Transaction, db: Session):
         "type": transaction.type,
         "total_amount": transaction.total_amount,
         "paid_amount": transaction.paid_amount,
+        "cash_paid": cash_val,
+        "online_paid": online_val,
         "payment_mode": transaction.payment_mode,
         "created_at": transaction.created_at,
         "items": items,
@@ -121,7 +134,15 @@ def get_customer_history(
         models.Transaction.stakeholder_id == customer_id
     ).order_by(models.Transaction.created_at.desc()).all()
 
+    repayment_rows = db.query(models.DebtRepayment).filter(
+        models.DebtRepayment.stakeholder_id == customer_id
+    ).order_by(models.DebtRepayment.created_at.desc(), models.DebtRepayment.id.desc()).all()
+
+    total_repaid = round(sum(r.amount or 0.0 for r in repayment_rows), 2)
+
     return {
         "profile": customer,
-        "history": [_build_transaction_payload(txn, db) for txn in transactions]
+        "history": [_build_transaction_payload(txn, db) for txn in transactions],
+        "repayments": [serialize_repayment(r) for r in repayment_rows],
+        "total_repaid": total_repaid,
     }

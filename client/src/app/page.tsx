@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
+  ArrowLeftRight,
   Cloud,
   Package,
   Receipt,
@@ -118,7 +119,7 @@ export default function DashboardPage() {
         <h2 className="text-xs font-black uppercase tracking-[0.3em] text-muted-foreground mb-2">
           Quick actions
         </h2>
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-6 w-full">
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-6 w-full">
           <Link href="/sales" className="block">
             <Button variant="outline" className="h-36 w-full flex-col gap-4 rounded-2xl border-2 text-lg bg-gradient-to-br from-background to-primary/5 transition-all duration-200 hover:-translate-y-1 hover:border-primary hover:shadow-lg rmc-quick-action">
               <ShoppingCart className="h-8 w-8 text-primary" />
@@ -153,6 +154,12 @@ export default function DashboardPage() {
             <Button variant="outline" className="h-36 w-full flex-col gap-4 rounded-2xl border-2 text-lg bg-gradient-to-br from-background to-fuchsia-500/5 transition-all duration-200 hover:-translate-y-1 hover:border-primary hover:shadow-lg rmc-quick-action">
               <Wallet className="h-8 w-8 text-primary" />
               <span className="font-bold uppercase">Finances</span>
+            </Button>
+          </Link>
+          <Link href="/exchange" className="block">
+            <Button variant="outline" className="h-36 w-full flex-col gap-4 rounded-2xl border-2 text-lg bg-gradient-to-br from-background to-cyan-500/5 transition-all duration-200 hover:-translate-y-1 hover:border-primary hover:shadow-lg rmc-quick-action">
+              <ArrowLeftRight className="h-8 w-8 text-primary" />
+              <span className="font-bold uppercase">Exchanges</span>
             </Button>
           </Link>
         </div>

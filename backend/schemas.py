@@ -85,7 +85,7 @@ class BillItemResponse(BaseModel):
 
 class PurchaseBillCreate(BaseModel):
     vendor_id: int
-    bill_no: str
+    bill_no: Optional[str] = None
     total_amount: float
     file_path: Optional[str] = None
 
@@ -158,6 +158,7 @@ class TransactionItemCreate(BaseModel):
     product_id: int
     quantity: int
     unit_price: float
+    batch_id: Optional[int] = None
 
 class TransactionCreate(BaseModel):
     # Change: stakeholder_id is now Optional. 
@@ -165,13 +166,17 @@ class TransactionCreate(BaseModel):
     stakeholder_id: Optional[int] = None 
     items: List[TransactionItemCreate]
     total_amount: float
-    paid_amount: float
-    payment_mode: str # 'CASH', 'ONLINE', etc.
+    paid_amount: Optional[float] = None
+    cash_paid: Optional[float] = None
+    online_paid: Optional[float] = None
+    payment_mode: str = "CASH" # 'CASH', 'ONLINE', 'MIXED'
     created_at: Optional[datetime] = None
 
 class TransactionUpdate(BaseModel):
     total_amount: Optional[float] = None
     paid_amount: Optional[float] = None
+    cash_paid: Optional[float] = None
+    online_paid: Optional[float] = None
     payment_mode: Optional[str] = None
     created_at: Optional[datetime] = None
     bill_no: Optional[str] = None
@@ -181,6 +186,8 @@ class TransactionItemResponse(BaseModel):
     product_name: Optional[str] = None
     quantity: int
     unit_price: float
+    batch_id: Optional[int] = None
+    batch_label: Optional[str] = None
 
 class TransactionResponse(ORMBase):
     id: int
@@ -189,6 +196,8 @@ class TransactionResponse(ORMBase):
     type: str
     total_amount: float
     paid_amount: float
+    cash_paid: float = 0.0
+    online_paid: float = 0.0
     payment_mode: str
     cash_flow_direction: Optional[str] = None
     created_at: datetime
@@ -276,5 +285,65 @@ class SalaryAdvanceResponse(ORMBase):
     amount: float
     month: int
     year: int
+
+
+# --- 9. DEBT REPAYMENTS ---
+
+class DebtRepaymentCreate(BaseModel):
+    stakeholder_id: int
+    amount: Optional[float] = None
+    cash_amount: Optional[float] = None
+    online_amount: Optional[float] = None
+    payment_mode: Optional[str] = None
+    note: Optional[str] = None
+    repayment_date: Optional[str] = None
+
+
+class DebtRepaymentUpdate(BaseModel):
+    amount: Optional[float] = None
+    cash_amount: Optional[float] = None
+    online_amount: Optional[float] = None
+    payment_mode: Optional[str] = None
+    note: Optional[str] = None
+    repayment_date: Optional[str] = None
+
+
+class DebtRepaymentResponse(ORMBase):
+    id: int
+    stakeholder_id: int
+    stakeholder_name: Optional[str] = None
+    stakeholder_type: Optional[str] = None
+    user_id: Optional[int] = None
+    direction: str
+    amount: float
+    cash_amount: float
+    online_amount: float
+    payment_mode: str
+    balance_before: float
+    balance_after: float
+    note: Optional[str] = None
+    created_at: datetime
     approved_by_admin: bool
     timestamp: datetime
+
+
+class ExchangeReturnItemCreate(BaseModel):
+    original_transaction_item_id: int
+    quantity: int
+
+
+class ExchangeGivenItemCreate(BaseModel):
+    product_id: int
+    batch_id: int
+    quantity: int
+    unit_price: float
+
+
+class ExchangeCreate(BaseModel):
+    original_transaction_id: int
+    exchange_date: str
+    returned_items: List[ExchangeReturnItemCreate]
+    given_items: List[ExchangeGivenItemCreate]
+    cash_taken: float = 0.0
+    cash_given: float = 0.0
+    note: Optional[str] = None

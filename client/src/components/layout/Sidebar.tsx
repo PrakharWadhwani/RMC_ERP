@@ -14,7 +14,8 @@ import {
   Truck,
   Receipt,
   Search,
-  FileSpreadsheet
+  FileSpreadsheet,
+  ArrowLeftRight,
 } from "lucide-react";
 import styles from "./Sidebar.module.css";
 import { cn } from "../../lib/utils";
@@ -27,6 +28,7 @@ const menuItems = [
   { name: "Sales", icon: ShoppingCart, path: "/sales" },
   { name: "Purchases", icon: Receipt, path: "/purchases" },
   { name: "All Bills", icon: FileSpreadsheet, path: "/bills" },
+  { name: "Exchanges", icon: ArrowLeftRight, path: "/exchange" },
   { name: "Stocks", icon: Package, path: "/inventory" },
   { name: "Customers", icon: Users, path: "/customers" },
   { name: "Vendors", icon: Truck, path: "/vendors" },

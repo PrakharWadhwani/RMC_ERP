@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, 
 from sqlalchemy.orm import Session
 import models, database, schemas, auth
 from typing import List, Optional
+from inventory_batches import adjust_product_stock, ensure_inventory_batches
 
 router = APIRouter(prefix="/inventory", tags=["inventory"])
 
@@ -172,6 +173,16 @@ def create_product(
     db.add(new_product)
     db.flush()
 
+    if stock_val > 0:
+        db.add(models.ProductBatch(
+            product_id=new_product.id,
+            received_at=parsed_date,
+            unit_cost=cost_val,
+            quantity_received=stock_val,
+            quantity_remaining=stock_val,
+            source="OPENING",
+        ))
+
     log_entry = models.StockLog(
         product_id=new_product.id,
         change_amount=stock_val,
@@ -232,23 +243,31 @@ def update_product_stock_or_price(
     product = db.query(models.Product).filter(models.Product.id == product_id).first()
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
-    
+
+    ensure_inventory_batches(db, [product.id])
     if brand is not None: product.brand = brand
     if model_name is not None: product.model_name = model_name
     if model_no is not None: product.model_no = model_no
     if category_id is not None: product.category_id = category_id
-    if current_stock is not None: product.current_stock = current_stock
     if cost_price is not None: product.cost_price = cost_price
     if min_selling_price is not None: product.min_selling_price = min_selling_price
     if added_date is not None and added_date.strip():
         product.added_date = _parse_added_date(added_date)
+
+    stock_change = 0
+    if current_stock is not None:
+        try:
+            stock_change = adjust_product_stock(db, product, current_stock)
+        except ValueError as exc:
+            db.rollback()
+            raise HTTPException(status_code=400, detail=str(exc))
     
     if file and file.filename:
         product.image_url = _save_uploaded_image(file, product.model_no)
     
     log = models.StockLog(
         product_id=product.id,
-        change_amount=0,
+        change_amount=stock_change,
         reason=f"Manual Correction by {current_user.username}"
     )
     db.add(log)
@@ -262,7 +281,6 @@ def update_product_stock_or_price(
         print(f"Failed to refresh stock cache: {e}")
 
     return product
-
 @router.get("/products/by-model/{model_no}", response_model=schemas.ProductResponse)
 def get_product_by_model(
     model_no: str, 
@@ -273,6 +291,39 @@ def get_product_by_model(
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
     return product
+
+
+@router.get("/products/{product_id}/batches")
+def get_product_batches(
+    product_id: int,
+    db: Session = Depends(database.get_db),
+    current_user: models.User = Depends(auth.get_current_user)
+):
+    product = db.query(models.Product).filter(models.Product.id == product_id).first()
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found")
+    batches = (
+        db.query(models.ProductBatch)
+        .filter(
+            models.ProductBatch.product_id == product_id,
+            models.ProductBatch.quantity_remaining > 0,
+        )
+        .order_by(models.ProductBatch.received_at.asc(), models.ProductBatch.id.asc())
+        .all()
+    )
+    return [
+        {
+            "id": batch.id,
+            "product_id": batch.product_id,
+            "received_at": batch.received_at.isoformat(),
+            "unit_cost": batch.unit_cost,
+            "quantity_received": batch.quantity_received,
+            "quantity_remaining": batch.quantity_remaining,
+            "source": batch.source,
+        }
+        for batch in batches
+    ]
+
 
 @router.delete("/products/{product_id}")
 def delete_product(

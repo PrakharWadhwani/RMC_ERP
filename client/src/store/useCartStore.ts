@@ -1,7 +1,11 @@
 import { create } from 'zustand';
 
 export interface CartItem {
-  id: number;
+  id: string;
+  product_id: number;
+  batch_id: number;
+  batch_received_at: string;
+  batch_quantity: number;
   name: string;
   price: number;
   qty: number;
@@ -12,9 +16,9 @@ export interface CartItem {
 interface CartStore {
   items: CartItem[];
   addItem: (item: CartItem) => void;
-  removeItem: (id: number) => void;
+  removeItem: (id: string) => void;
   // THE KEY FUNCTION: Update price or quantity on the fly
-  updateItem: (id: number, updates: Partial<CartItem>) => void;
+  updateItem: (id: string, updates: Partial<CartItem>) => void;
   clearCart: () => void;
 }
 

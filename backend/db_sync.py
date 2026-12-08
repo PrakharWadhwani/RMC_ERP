@@ -14,6 +14,11 @@ from models import (
     SystemBalance,
     SystemSettings,
     SalaryAdvance,
+    DebtRepayment,
+    ProductBatch,
+    SaleBatchAllocation,
+    ExchangeBill,
+    ExchangeBillItem,
 )
 
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
@@ -35,6 +40,11 @@ MODEL_EXPORTS = [
     (SystemBalance, "system_balances.csv"),
     (SystemSettings, "system_settings.csv"),
     (SalaryAdvance, "salary_advances.csv"),
+    (DebtRepayment, "debt_repayments.csv"),
+    (ProductBatch, "product_batches.csv"),
+    (SaleBatchAllocation, "sale_batch_allocations.csv"),
+    (ExchangeBill, "exchange_bills.csv"),
+    (ExchangeBillItem, "exchange_bill_items.csv"),
 ]
 
 

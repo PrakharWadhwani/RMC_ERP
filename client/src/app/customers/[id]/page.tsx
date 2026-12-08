@@ -1,15 +1,17 @@
 "use client";
 
 import { use, useState } from "react";
-import { ArrowLeft, Phone, User, Wallet, Loader2, RefreshCw, ArrowUpRight, ArrowDownLeft } from "lucide-react";
+import { ArrowLeft, Phone, User, Wallet, Loader2, RefreshCw, ArrowUpRight, ArrowDownLeft, IndianRupee, Edit3, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { Button } from "../../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../../components/ui/card";
 import { Badge } from "../../../components/ui/badge";
 import { Separator } from "../../../components/ui/separator";
 import BillOverlay from "../../../components/BillOverlay";
+import RepayDebtDialog from "../../../components/RepayDebtDialog";
 import { useLaserFocus } from "../../../hooks/useLaserFocus";
-import type { BillOverlayData, Transaction } from "../../../lib/types";
+import api from "../../../lib/api";
+import type { BillOverlayData, DebtRepayment, Transaction } from "../../../lib/types";
 
 export default function StakeholderDetailPage({
   params,
@@ -25,6 +27,9 @@ export default function StakeholderDetailPage({
   const [selectedTransactionId, setSelectedTransactionId] = useState<number | null>(null);
   const [selectedBillData, setSelectedBillData] = useState<BillOverlayData | null>(null);
 
+  const [repayOpen, setRepayOpen] = useState(false);
+  const [editingRepayment, setEditingRepayment] = useState<DebtRepayment | null>(null);
+
   const openBillOverlay = (tx: Transaction) => {
     setSelectedTransactionId(tx.id);
     setSelectedBillData({
@@ -34,6 +39,8 @@ export default function StakeholderDetailPage({
       stakeholder_name: profile.name,
       total_amount: tx.total_amount,
       paid_amount: tx.paid_amount,
+      cash_paid: tx.cash_paid,
+      online_paid: tx.online_paid,
       payment_mode: tx.payment_mode,
       description: `Customer transaction for ${profile.name}`,
       items: (tx.items || []).map((item) => ({
@@ -44,6 +51,16 @@ export default function StakeholderDetailPage({
         total_price: item.total_price ?? item.quantity * item.unit_price,
       })),
     });
+  };
+
+  const handleDeleteRepayment = async (repId: number) => {
+    if (!window.confirm("Delete this repayment record? The customer's debt balance will be restored.")) return;
+    try {
+      await api.delete(`/repayments/${repId}`);
+      refetch();
+    } catch (err: any) {
+      alert(err.response?.data?.detail || "Failed to delete repayment.");
+    }
   };
 
   if (loading) {
@@ -70,7 +87,7 @@ export default function StakeholderDetailPage({
     );
   }
 
-  const { profile, transaction_count, history } = data;
+  const { profile, transaction_count, history, repayments = [], total_repaid = 0 } = data;
   const balanceColor = profile.balance > 0 ? "text-success" : profile.balance < 0 ? "text-danger" : "text-muted-foreground";
 
   return (
@@ -86,7 +103,21 @@ export default function StakeholderDetailPage({
             <p className="text-muted-foreground text-sm font-bold uppercase opacity-50">Customer #{id}</p>
           </div>
         </div>
-        <Button variant="outline" size="sm" onClick={refetch}><RefreshCw className="mr-2 h-4 w-4" /> Refresh</Button>
+        <div className="flex items-center gap-2">
+          {profile.balance > 0 && (
+            <Button
+              size="sm"
+              onClick={() => {
+                setEditingRepayment(null);
+                setRepayOpen(true);
+              }}
+              className="font-black uppercase text-xs bg-emerald-600 hover:bg-emerald-500 text-white gap-1.5"
+            >
+              <IndianRupee className="h-3.5 w-3.5" /> Repay Debt
+            </Button>
+          )}
+          <Button variant="outline" size="sm" onClick={refetch}><RefreshCw className="mr-2 h-4 w-4" /> Refresh</Button>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
@@ -115,14 +146,14 @@ export default function StakeholderDetailPage({
                 <Phone className="h-4 w-4 text-muted-foreground" />
                 <div>
                   <p className="text-[10px] font-bold uppercase text-muted-foreground">Phone</p>
-                  <p className="font-mono font-bold">{profile.phone_no}</p>
+                  <p className="font-mono font-bold">{profile.phone_no || "N/A"}</p>
                 </div>
               </div>
 
               <div className="flex items-center gap-3">
                 <Wallet className="h-4 w-4 text-muted-foreground" />
                 <div>
-                  <p className="text-[10px] font-bold uppercase text-muted-foreground">Balance</p>
+                  <p className="text-[10px] font-bold uppercase text-muted-foreground">Pending Balance</p>
                   <p className={`text-2xl font-black font-mono ${balanceColor}`}>
                     ₹{Math.abs(profile.balance).toLocaleString()}
                   </p>
@@ -135,72 +166,165 @@ export default function StakeholderDetailPage({
 
             <Separator />
 
-            <div className="p-3 rounded-lg bg-muted/50 text-center">
-              <p className="text-[10px] font-bold uppercase text-muted-foreground">Total Transactions</p>
-              <p className="text-3xl font-black font-mono">{transaction_count}</p>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="p-3 rounded-lg bg-muted/50 text-center">
+                <p className="text-[10px] font-bold uppercase text-muted-foreground">Transactions</p>
+                <p className="text-2xl font-black font-mono">{transaction_count ?? history.length}</p>
+              </div>
+              <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-center">
+                <p className="text-[10px] font-bold uppercase text-emerald-500">Total Repaid</p>
+                <p className="text-2xl font-black font-mono text-emerald-500">
+                  ₹{total_repaid.toLocaleString()}
+                </p>
+              </div>
             </div>
-          </CardContent>
-        </Card>
 
-        {/* Transaction Timeline */}
-        <Card className="md:col-span-2 border-2">
-          <CardHeader>
-            <CardTitle className="text-lg font-black uppercase">Transaction History</CardTitle>
-          </CardHeader>
-          <CardContent>
-            {history.length === 0 ? (
-              <div className="h-48 flex items-center justify-center text-muted-foreground italic">
-                No transactions yet.
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {history.map((tx) => {
-                  const isSale = tx.type === "SALE";
-                  const isPurchase = tx.type === "PURCHASE";
-                  const date = new Date(tx.created_at);
-
-                  return (
-                    <div
-                      key={tx.id}
-                      className="flex cursor-pointer items-center gap-4 rounded-xl border p-4 transition-colors hover:bg-muted/30"
-                      onClick={() => openBillOverlay(tx)}
-                    >
-                      <div className={`rounded-lg p-2 ${isSale ? "bg-success/10" : isPurchase ? "bg-warning/10" : "bg-muted"}`}>
-                        {isSale ? (
-                          <ArrowUpRight className="h-5 w-5 text-success" />
-                        ) : (
-                          <ArrowDownLeft className="h-5 w-5 text-warning" />
-                        )}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <p className="text-sm font-black">{tx.type}</p>
-                          <Badge variant="outline" className="text-[10px] font-mono">#{tx.id}</Badge>
-                        </div>
-                        <p className="text-[10px] font-mono text-muted-foreground">
-                          {date.toLocaleDateString()} at {date.toLocaleTimeString()}
-                        </p>
-                      </div>
-                      <div className="text-right">
-                        <p className="font-mono text-lg font-black">₹{tx.total_amount.toLocaleString()}</p>
-                        <div className="flex items-center justify-end gap-2">
-                          <Badge variant={tx.payment_mode === "CASH" ? "default" : "secondary"} className="text-[9px] font-bold">
-                            {tx.payment_mode}
-                          </Badge>
-                          {tx.paid_amount < tx.total_amount && (
-                            <Badge variant="destructive" className="text-[9px] font-bold">
-                              DUE: ₹{(tx.total_amount - tx.paid_amount).toLocaleString()}
-                            </Badge>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+            {profile.balance > 0 && (
+              <Button
+                onClick={() => {
+                  setEditingRepayment(null);
+                  setRepayOpen(true);
+                }}
+                className="w-full h-11 font-black uppercase bg-emerald-600 hover:bg-emerald-500 text-white gap-2"
+              >
+                <IndianRupee className="h-4 w-4" /> Record Debt Repayment
+              </Button>
             )}
           </CardContent>
         </Card>
+
+        <div className="md:col-span-2 space-y-6">
+          {/* Debt Repayments History */}
+          <Card className="border-2">
+            <CardHeader className="flex flex-row items-center justify-between">
+              <CardTitle className="text-lg font-black uppercase">Debt Repayments History</CardTitle>
+              <Badge variant="outline" className="font-mono text-xs font-bold text-emerald-500 border-emerald-500/30">
+                Repaid: ₹{total_repaid.toLocaleString("en-IN")}
+              </Badge>
+            </CardHeader>
+            <CardContent>
+              {repayments.length === 0 ? (
+                <div className="h-24 flex items-center justify-center text-muted-foreground italic text-sm">
+                  No debt repayments recorded for this customer yet.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {repayments.map((rep) => (
+                    <div key={rep.id} className="flex items-center justify-between gap-4 rounded-xl border p-3.5 bg-emerald-500/5 border-emerald-500/20">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono font-black text-base text-emerald-500">
+                            +₹{rep.amount.toLocaleString("en-IN")}
+                          </span>
+                          <Badge variant="outline" className="text-[9px] font-bold">
+                            {rep.payment_mode}
+                          </Badge>
+                          {rep.payment_mode === "MIXED" && (
+                            <span className="text-[10px] font-mono text-muted-foreground">
+                              Cash: ₹{rep.cash_amount} • Online: ₹{rep.online_amount}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[10px] font-mono text-muted-foreground mt-1">
+                          {new Date(rep.created_at).toLocaleDateString("en-IN")} • Debt: ₹{rep.balance_before.toLocaleString()} → ₹{rep.balance_after.toLocaleString()}
+                          {rep.note ? ` • ${rep.note}` : ""}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8"
+                          onClick={() => {
+                            setEditingRepayment(rep);
+                            setRepayOpen(true);
+                          }}
+                          title="Edit repayment"
+                        >
+                          <Edit3 className="h-3.5 w-3.5 text-amber-400" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8"
+                          onClick={() => handleDeleteRepayment(rep.id)}
+                          title="Delete repayment"
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* Transaction Timeline */}
+          <Card className="border-2">
+            <CardHeader>
+              <CardTitle className="text-lg font-black uppercase">Transaction History</CardTitle>
+            </CardHeader>
+            <CardContent>
+              {history.length === 0 ? (
+                <div className="h-48 flex items-center justify-center text-muted-foreground italic">
+                  No transactions yet.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {history.map((tx) => {
+                    const isSale = tx.type === "SALE";
+                    const isPurchase = tx.type === "PURCHASE";
+                    const date = new Date(tx.created_at);
+
+                    return (
+                      <div
+                        key={tx.id}
+                        className="flex cursor-pointer items-center gap-4 rounded-xl border p-4 transition-colors hover:bg-muted/30"
+                        onClick={() => openBillOverlay(tx)}
+                      >
+                        <div className={`rounded-lg p-2 ${isSale ? "bg-success/10" : isPurchase ? "bg-warning/10" : "bg-muted"}`}>
+                          {isSale ? (
+                            <ArrowUpRight className="h-5 w-5 text-success" />
+                          ) : (
+                            <ArrowDownLeft className="h-5 w-5 text-warning" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <p className="text-sm font-black">{tx.type}</p>
+                            <Badge variant="outline" className="text-[10px] font-mono">#{tx.id}</Badge>
+                          </div>
+                          <p className="text-[10px] font-mono text-muted-foreground">
+                            {date.toLocaleDateString()} at {date.toLocaleTimeString()}
+                          </p>
+                          {tx.payment_mode === "MIXED" && (
+                            <p className="text-[10px] font-mono text-muted-foreground">
+                              Cash: ₹{(tx.cash_paid ?? 0).toLocaleString()} • Online: ₹{(tx.online_paid ?? 0).toLocaleString()}
+                            </p>
+                          )}
+                        </div>
+                        <div className="text-right">
+                          <p className="font-mono text-lg font-black">₹{tx.total_amount.toLocaleString()}</p>
+                          <div className="flex items-center justify-end gap-2">
+                            <Badge variant={tx.payment_mode === "CASH" ? "default" : "secondary"} className="text-[9px] font-bold">
+                              {tx.payment_mode}
+                            </Badge>
+                            {tx.paid_amount < tx.total_amount && (
+                              <Badge variant="destructive" className="text-[9px] font-bold">
+                                DUE: ₹{(tx.total_amount - tx.paid_amount).toLocaleString()}
+                              </Badge>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
       </div>
 
       <BillOverlay
@@ -210,6 +334,14 @@ export default function StakeholderDetailPage({
           setSelectedBillData(null);
         }}
         initialData={selectedBillData}
+      />
+
+      <RepayDebtDialog
+        open={repayOpen}
+        onOpenChange={setRepayOpen}
+        stakeholder={profile}
+        editingRepayment={editingRepayment}
+        onSuccess={refetch}
       />
     </div>
   );

@@ -18,6 +18,16 @@ export interface Product {
   added_date?: string | null;
 }
 
+export interface ProductBatch {
+  id: number;
+  product_id: number;
+  received_at: string;
+  unit_cost: number;
+  quantity_received: number;
+  quantity_remaining: number;
+  source: string;
+}
+
 export interface Category {
   id: number;
   name: string;
@@ -54,7 +64,9 @@ export interface SearchTransaction {
   type: "SALE" | "PURCHASE" | "RETURN" | string;
   total_amount: number;
   paid_amount: number;
-  payment_mode: "CASH" | "ONLINE" | string;
+  cash_paid?: number;
+  online_paid?: number;
+  payment_mode: "CASH" | "ONLINE" | "MIXED" | string;
   cash_flow_direction?: "IN" | "OUT" | string | null;
   created_at: string;
   items?: BillOverlayItem[];
@@ -73,7 +85,7 @@ export interface SearchPurchaseBill {
   id: number;
   vendor_id: number;
   vendor_name: string | null;
-  bill_no: string;
+  bill_no: string | null;
   total_amount: number;
   file_path: string | null;
   date: string | null;
@@ -95,7 +107,7 @@ export interface SearchProduct {
 
 export interface SearchSuggestionBill {
   id: number;
-  bill_no: string;
+  bill_no: string | null;
   vendor_name: string | null;
   total_amount: number;
   date: string | null;
@@ -116,10 +128,29 @@ export interface SearchResponse {
 
 export type TransactionHistoryResponse = SearchTransaction;
 
+export interface DebtRepayment {
+  id: number;
+  stakeholder_id: number;
+  stakeholder_name?: string | null;
+  stakeholder_type?: "CUSTOMER" | "VENDOR" | string | null;
+  user_id?: number | null;
+  direction: "RECEIVABLE_REPAID" | "PAYABLE_REPAID" | string;
+  amount: number;
+  cash_amount: number;
+  online_amount: number;
+  payment_mode: "CASH" | "ONLINE" | "MIXED" | string;
+  balance_before: number;
+  balance_after: number;
+  note?: string | null;
+  created_at: string;
+}
+
 export interface VendorFullProfile {
   profile: Stakeholder;
   digital_bills: SearchPurchaseBill[];
   transaction_history: TransactionHistoryResponse[];
+  repayments?: DebtRepayment[];
+  total_repaid?: number;
 }
 
 // --- AUTH MODULE ---
@@ -146,10 +177,12 @@ export interface Transaction {
   id: number;
   entity_id: number;
   user_id: number;
-  type: "SALE" | "PURCHASE" | "RETURN";
+  type: "SALE" | "PURCHASE" | "RETURN" | "EXCHANGE";
   total_amount: number;
   paid_amount: number;
-  payment_mode: "CASH" | "ONLINE";
+  cash_paid?: number;
+  online_paid?: number;
+  payment_mode: "CASH" | "ONLINE" | "MIXED" | string;
   created_at: string;
   items?: Array<{
     product_id: number;
@@ -157,6 +190,7 @@ export interface Transaction {
     quantity: number;
     unit_price: number;
     total_price?: number;
+    batch_label?: string | null;
   }>;
 }
 
@@ -177,6 +211,7 @@ export interface SaleItem {
   quantity: number;
   unit_price: number;
   cost_price_at_sale?: number;
+  batch_id: number;
 }
 
 export interface SalePayload {
@@ -184,6 +219,8 @@ export interface SalePayload {
   items: SaleItem[];
   total_amount: number;
   paid_amount: number;
+  cash_paid?: number;
+  online_paid?: number;
   payment_mode: string;
 }
 
@@ -255,6 +292,8 @@ export interface StakeholderLaserFocus {
   profile: Stakeholder;
   transaction_count: number;
   history: Transaction[];
+  repayments?: DebtRepayment[];
+  total_repaid?: number;
 }
 
 export interface ProductLaserFocus {
@@ -268,12 +307,54 @@ export interface ProductDetailResponse {
 }
 
 export interface BillOverlayItem {
+  id?: number;
   product_id: number;
   product_name: string;
   model_no?: string | null;
   quantity: number;
   unit_price: number;
   total_price?: number;
+  exchange_side?: "RETURNED" | "GIVEN";
+  batch_label?: string | null;
+}
+
+export interface ExchangeBillItem {
+  id: number;
+  product_id: number;
+  product_name: string;
+  model_no?: string | null;
+  direction: "RETURNED" | "GIVEN";
+  batch_id?: number | null;
+  batch_received_at?: string | null;
+  quantity: number;
+  unit_price: number;
+  cost_price: number;
+  total_price: number;
+  original_transaction_item_id?: number | null;
+}
+
+export interface ExchangeBillDetails {
+  id: number;
+  transaction_id: number;
+  bill_no: string;
+  original_transaction_id: number;
+  original_bill_no: string;
+  original_sale_date: string | null;
+  customer_id: number;
+  customer_name: string;
+  exchange_date: string;
+  cash_taken: number;
+  cash_given: number;
+  cash_net: number;
+  returned_items: ExchangeBillItem[];
+  given_items: ExchangeBillItem[];
+  returned_total: number;
+  given_total: number;
+  customer_side_total: number;
+  shop_side_total: number;
+  difference_to_balance: number;
+  profit_adjustment: number;
+  note?: string | null;
 }
 
 export interface BillOverlayData {
@@ -283,10 +364,13 @@ export interface BillOverlayData {
   stakeholder_name: string;
   total_amount: number;
   paid_amount: number;
+  cash_paid?: number;
+  online_paid?: number;
   payment_mode: string;
   description?: string | null;
   file_path?: string | null;
   items: BillOverlayItem[];
+  exchange_details?: ExchangeBillDetails;
 }
 
 export interface SystemBalance {

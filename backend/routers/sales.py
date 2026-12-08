@@ -4,40 +4,131 @@ from sqlalchemy import func
 import datetime
 import models, database, schemas, auth
 from typing import List, Optional
+from inventory_batches import ensure_inventory_batches
 
 sales_router = APIRouter(prefix="/sales", tags=["sales"])
 transactions_router = APIRouter(prefix="/transactions", tags=["transactions"])
 router = sales_router
 
 
+def _resolve_payment_split(
+    paid_amount: Optional[float],
+    payment_mode: Optional[str],
+    cash_paid: Optional[float],
+    online_paid: Optional[float],
+):
+    if cash_paid is not None or online_paid is not None:
+        cash_val = round(max(0.0, float(cash_paid or 0.0)), 2)
+        online_val = round(max(0.0, float(online_paid or 0.0)), 2)
+        total_val = round(cash_val + online_val, 2)
+        if cash_val > 0 and online_val > 0:
+            mode = "MIXED"
+        elif online_val > 0:
+            mode = "ONLINE"
+        elif cash_val > 0:
+            mode = "CASH"
+        else:
+            mode = (payment_mode or "CASH").upper()
+        return total_val, cash_val, online_val, mode
+
+    mode = (payment_mode or "CASH").upper()
+    total_val = round(max(0.0, float(paid_amount or 0.0)), 2)
+    if mode == "ONLINE":
+        return total_val, 0.0, total_val, "ONLINE"
+    return total_val, total_val, 0.0, "CASH"
+
+
+def _extract_txn_split(txn: models.Transaction):
+    cash_val = float(txn.cash_paid or 0.0)
+    online_val = float(txn.online_paid or 0.0)
+    if cash_val == 0.0 and online_val == 0.0 and (txn.paid_amount or 0.0) > 0:
+        if (txn.payment_mode or "CASH").upper() == "ONLINE":
+            online_val = float(txn.paid_amount)
+        else:
+            cash_val = float(txn.paid_amount)
+    return cash_val, online_val
+
+
 def _build_transaction_payload(transaction: models.Transaction, db: Session):
     item_rows = (
-        db.query(models.TransactionItem, models.Product.model_name)
+        db.query(
+            models.TransactionItem,
+            models.Product.model_name,
+            models.ProductBatch.id,
+            models.ProductBatch.received_at,
+            models.ProductBatch.unit_cost,
+        )
         .outerjoin(models.Product, models.Product.id == models.TransactionItem.product_id)
+        .outerjoin(
+            models.SaleBatchAllocation,
+            models.SaleBatchAllocation.transaction_item_id == models.TransactionItem.id,
+        )
+        .outerjoin(models.ProductBatch, models.ProductBatch.id == models.SaleBatchAllocation.batch_id)
         .filter(models.TransactionItem.transaction_id == transaction.id)
         .all()
     )
 
     items = []
-    for item, product_name in item_rows:
+    for item, product_name, batch_id, received_at, batch_unit_cost in item_rows:
         items.append({
             "product_id": item.product_id,
             "product_name": product_name,
             "quantity": item.quantity,
             "unit_price": item.unit_price,
+            "batch_id": batch_id,
+            "batch_label": (
+                f"Received {received_at.strftime('%Y-%m-%d')} · Cost ₹{batch_unit_cost:,.2f}"
+                if received_at and batch_unit_cost is not None
+                else None
+            ),
         })
 
-    return {
+    exchange_details = None
+    if transaction.type == "EXCHANGE":
+        from routers.exchanges import serialize_exchange
+
+        exchange = db.query(models.ExchangeBill).filter(
+            models.ExchangeBill.transaction_id == transaction.id
+        ).first()
+        if exchange:
+            exchange_details = serialize_exchange(exchange)
+            items = [
+                {
+                    "id": item["id"],
+                    "product_id": item["product_id"],
+                    "product_name": item["product_name"],
+                    "model_no": item["model_no"],
+                    "quantity": item["quantity"],
+                    "unit_price": item["unit_price"],
+                    "total_price": item["total_price"],
+                    "exchange_side": item["direction"],
+                    "batch_label": (
+                        f"Received {item['batch_received_at'][:10]} · Cost ₹{item['cost_price']:,.2f}"
+                        if item["batch_received_at"]
+                        else None
+                    ),
+                }
+                for item in exchange_details["returned_items"] + exchange_details["given_items"]
+            ]
+
+    cash_val, online_val = _extract_txn_split(transaction)
+
+    payload = {
         "id": transaction.id,
         "stakeholder_id": transaction.stakeholder_id,
         "user_id": transaction.user_id,
         "type": transaction.type,
         "total_amount": transaction.total_amount,
         "paid_amount": transaction.paid_amount,
+        "cash_paid": cash_val,
+        "online_paid": online_val,
         "payment_mode": transaction.payment_mode,
         "created_at": transaction.created_at,
         "items": items,
     }
+    if exchange_details:
+        payload["exchange_details"] = exchange_details
+    return payload
 
 
 @sales_router.post("/")
@@ -63,14 +154,28 @@ def create_sale(
             detail="The Retail Customer record (ID 1) is missing from the database."
         )
 
+    if not sale_data.items:
+        raise HTTPException(status_code=400, detail="Add at least one item before recording a sale.")
+    ensure_inventory_batches(db, [item.product_id for item in sale_data.items])
+
+    resolved_paid, cash_amt, online_amt, resolved_mode = _resolve_payment_split(
+        sale_data.paid_amount if sale_data.paid_amount is not None else sale_data.total_amount,
+        sale_data.payment_mode,
+        sale_data.cash_paid,
+        sale_data.online_paid,
+    )
+
     # 2. Create the Master Transaction Record
     new_transaction = models.Transaction(
         stakeholder_id=customer_id,
         user_id=current_user.id,
         type="SALE",
         total_amount=sale_data.total_amount,
-        paid_amount=sale_data.paid_amount,
-        payment_mode=sale_data.payment_mode,
+        paid_amount=resolved_paid,
+        cash_paid=cash_amt,
+        online_paid=online_amt,
+        payment_mode=resolved_mode,
+        created_at=sale_data.created_at or datetime.datetime.utcnow(),
     )
     db.add(new_transaction)
     db.flush() # Secure the ID before moving to items
@@ -82,11 +187,30 @@ def create_sale(
         if not product:
             db.rollback()
             raise HTTPException(status_code=404, detail=f"Product ID {item.product_id} not found")
+        if item.quantity <= 0:
+            db.rollback()
+            raise HTTPException(status_code=400, detail="Sale item quantities must be greater than zero.")
+        if item.batch_id is None:
+            db.rollback()
+            raise HTTPException(status_code=400, detail=f"Select a stock batch for {product.model_name}.")
+        batch = db.query(models.ProductBatch).filter(
+            models.ProductBatch.id == item.batch_id,
+            models.ProductBatch.product_id == product.id,
+        ).first()
+        if not batch:
+            db.rollback()
+            raise HTTPException(status_code=404, detail=f"Selected stock batch for {product.model_name} was not found.")
 
         # A. Stock Check
         if product.current_stock < item.quantity:
             db.rollback()
             raise HTTPException(status_code=400, detail=f"Insufficient stock for {product.model_name}")
+        if batch.quantity_remaining < item.quantity:
+            db.rollback()
+            raise HTTPException(
+                status_code=400,
+                detail=f"Only {batch.quantity_remaining} unit(s) remain in the selected {product.model_name} batch.",
+            )
 
         # B. Loss Prevention Warning (Console only, doesn't stop the sale)
         if item.unit_price < product.min_selling_price:
@@ -94,14 +218,22 @@ def create_sale(
 
         # C. Update Stock Level
         product.current_stock -= item.quantity
+        batch.quantity_remaining -= item.quantity
 
         # D. Record Sale Item with cost snapshot for true profit calculation
-        db.add(models.TransactionItem(
+        sale_item = models.TransactionItem(
             transaction_id=new_transaction.id,
             product_id=item.product_id,
             quantity=item.quantity,
             unit_price=item.unit_price,
-            cost_price_at_sale=product.cost_price 
+            cost_price_at_sale=batch.unit_cost,
+        )
+        db.add(sale_item)
+        db.flush()
+        db.add(models.SaleBatchAllocation(
+            transaction_item_id=sale_item.id,
+            batch_id=batch.id,
+            quantity=item.quantity,
         ))
 
         # E. Audit Trail (Stock Log)
@@ -113,7 +245,7 @@ def create_sale(
 
     # 4. Update Balance (Debt/Udhaar Logic)
     # Retail customers usually pay full, but if they don't, it tracks against ID 1
-    balance_due = sale_data.total_amount - sale_data.paid_amount
+    balance_due = sale_data.total_amount - resolved_paid
     if balance_due > 0:
         customer.balance += balance_due
 
@@ -122,12 +254,11 @@ def create_sale(
     if not balance:
         balance = models.SystemBalance(cash_balance=0.0, bank_balance=0.0)
         db.add(balance)
-        
-    if sale_data.paid_amount > 0:
-        if sale_data.payment_mode.upper() == "CASH":
-            balance.cash_balance += sale_data.paid_amount
-        elif sale_data.payment_mode.upper() == "ONLINE":
-            balance.bank_balance += sale_data.paid_amount
+
+    if cash_amt > 0:
+        balance.cash_balance += cash_amt
+    if online_amt > 0:
+        balance.bank_balance += online_amt
 
     db.commit()
 
@@ -172,23 +303,37 @@ def update_transaction(
 
     old_total = txn.total_amount
     old_paid = txn.paid_amount
+    old_cash, old_online = _extract_txn_split(txn)
     old_debt = old_total - old_paid
-
-    if payload.payment_mode:
-        txn.payment_mode = payload.payment_mode
 
     if payload.created_at:
         txn.created_at = payload.created_at
 
     new_total = payload.total_amount if payload.total_amount is not None else old_total
-    new_paid = payload.paid_amount if payload.paid_amount is not None else old_paid
+    if payload.cash_paid is not None or payload.online_paid is not None:
+        new_paid, new_cash, new_online, new_mode = _resolve_payment_split(
+            payload.paid_amount,
+            payload.payment_mode or txn.payment_mode,
+            payload.cash_paid if payload.cash_paid is not None else old_cash,
+            payload.online_paid if payload.online_paid is not None else old_online,
+        )
+    else:
+        new_paid, new_cash, new_online, new_mode = _resolve_payment_split(
+            payload.paid_amount if payload.paid_amount is not None else old_paid,
+            payload.payment_mode or txn.payment_mode,
+            None,
+            None,
+        )
+
     new_debt = new_total - new_paid
 
     debt_diff = new_debt - old_debt
-    paid_diff = new_paid - old_paid
 
     txn.total_amount = new_total
     txn.paid_amount = new_paid
+    txn.cash_paid = new_cash
+    txn.online_paid = new_online
+    txn.payment_mode = new_mode
 
     # Also check if this transaction has a linked PurchaseBill
     bill = db.query(models.PurchaseBill).filter(models.PurchaseBill.transaction_id == transaction_id).first()
@@ -206,16 +351,15 @@ def update_transaction(
         elif txn.type == "PURCHASE":
             txn.stakeholder.balance -= debt_diff
 
-    # Update system balances
-    if paid_diff != 0:
+    # Update system balances accurately for Cash & Online split changes
+    cash_diff = new_cash - old_cash
+    online_diff = new_online - old_online
+    if cash_diff != 0 or online_diff != 0:
         balance = db.query(models.SystemBalance).first()
         if balance:
-            mode = (txn.payment_mode or "CASH").upper()
             multiplier = 1 if txn.type == "SALE" else -1
-            if mode == "CASH":
-                balance.cash_balance += (paid_diff * multiplier)
-            else:
-                balance.bank_balance += (paid_diff * multiplier)
+            balance.cash_balance += cash_diff * multiplier
+            balance.bank_balance += online_diff * multiplier
 
     db.commit()
     db.refresh(txn)
@@ -243,7 +387,7 @@ def get_filtered_bills_and_transactions(
     """
     query = db.query(models.Transaction)
 
-    if type_filter and type_filter.upper() in ("SALE", "PURCHASE"):
+    if type_filter and type_filter.upper() in ("SALE", "PURCHASE", "EXCHANGE"):
         query = query.filter(models.Transaction.type == type_filter.upper())
 
     # Date range calculations
@@ -284,6 +428,10 @@ def get_filtered_bills_and_transactions(
     txn_ids = [t.id for t in transactions]
     bills = db.query(models.PurchaseBill).filter(models.PurchaseBill.transaction_id.in_(txn_ids)).all()
     bill_no_map = {b.transaction_id: b.bill_no for b in bills}
+    exchange_bills = db.query(models.ExchangeBill).filter(
+        models.ExchangeBill.transaction_id.in_(txn_ids)
+    ).all()
+    exchange_bill_no_map = {b.transaction_id: f"EXCH-{b.id}" for b in exchange_bills}
 
     result = []
     total_inflow = 0.0
@@ -291,7 +439,11 @@ def get_filtered_bills_and_transactions(
 
     for txn in transactions:
         payload = _build_transaction_payload(txn, db)
-        payload["bill_no"] = bill_no_map.get(txn.id) or f"INV-TXN-{txn.id}"
+        payload["bill_no"] = (
+            exchange_bill_no_map.get(txn.id)
+            if txn.type == "EXCHANGE"
+            else bill_no_map.get(txn.id) or f"INV-TXN-{txn.id}"
+        )
         payload["stakeholder_name"] = txn.stakeholder.name if txn.stakeholder else "Walk-in"
         result.append(payload)
 

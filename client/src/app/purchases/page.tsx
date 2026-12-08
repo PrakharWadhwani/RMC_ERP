@@ -69,8 +69,10 @@ export default function PurchasesPage() {
   const [purchaseDate, setPurchaseDate] = useState<string>(todayStr);
 
   // Payment State
-  const [paymentMode, setPaymentMode] = useState<"CASH" | "ONLINE">("ONLINE");
-  const [paidAmount, setPaidAmount] = useState<string>("");
+  const [cashPaid, setCashPaid] = useState("0");
+  const [onlinePaid, setOnlinePaid] = useState("");
+  const [onlinePaidEdited, setOnlinePaidEdited] = useState(false);
+  const [balanceDueMode, setBalanceDueMode] = useState(false);
 
   // Bill Details
   const [billNo, setBillNo] = useState("");
@@ -250,22 +252,66 @@ export default function PurchasesPage() {
   const removeItem = (id: number) => setItems(items.filter((i) => i.id !== id));
   const clearCart = () => setItems([]);
 
+  const getPaymentValues = (totalAmount: number) => {
+    const enteredCash = parseFloat(cashPaid) || 0;
+    const enteredOnline = balanceDueMode
+      ? 0
+      : onlinePaid === "" && !onlinePaidEdited
+      ? totalAmount
+      : parseFloat(onlinePaid) || 0;
+    const cashValue = balanceDueMode ? 0 : enteredCash;
+    const onlineValue = balanceDueMode ? 0 : enteredOnline;
+    const paid = cashValue + onlineValue;
+    const paymentMode = cashValue > 0 && onlineValue > 0
+      ? "MIXED"
+      : onlineValue > 0
+      ? "ONLINE"
+      : "CASH";
+    return { cashValue, onlineValue, paid, paymentMode };
+  };
+
+  const updatePaymentAmount = (field: "CASH" | "ONLINE", value: string) => {
+    const totalAmount = items.reduce((sum, item) => sum + item.unit_cost * item.qty, 0);
+    const enteredAmount = parseFloat(value) || 0;
+    if (field === "CASH") {
+      const onlineAmount = onlinePaid === "" && !onlinePaidEdited
+        ? totalAmount
+        : parseFloat(onlinePaid) || 0;
+      if (enteredAmount + onlineAmount > totalAmount) {
+        setOnlinePaid(Math.max(0, totalAmount - enteredAmount).toString());
+      }
+      setCashPaid(value);
+    } else {
+      const cashAmount = parseFloat(cashPaid) || 0;
+      if (enteredAmount + cashAmount > totalAmount) {
+        setCashPaid(Math.max(0, totalAmount - enteredAmount).toString());
+      }
+      setOnlinePaid(value);
+      setOnlinePaidEdited(true);
+    }
+    setBalanceDueMode(false);
+  };
+
   const handleGeneratePurchase = async () => {
     if (!vendor) return alert("Select a Vendor first!");
-    if (!billNo.trim()) return alert("Enter the Bill Number provided by the vendor!");
     if (items.length === 0) return alert("Cart is empty!");
     if (items.some((i) => i.unit_cost <= 0)) return alert("All items must have a cost price > 0!");
 
     const totalAmount = items.reduce((acc, i) => acc + i.unit_cost * i.qty, 0);
-    const paid = paidAmount ? parseFloat(paidAmount) : totalAmount;
+    const { cashValue, onlineValue, paid, paymentMode } = getPaymentValues(totalAmount);
+    if (cashValue < 0 || onlineValue < 0 || paid > totalAmount + 0.01) {
+      return alert("Cash and Online amounts cannot exceed the total bill amount.");
+    }
 
     // Use FormData for Multipart Upload
     const formData = new FormData();
     formData.append("vendor_id", vendor.id.toString());
-    formData.append("bill_no", billNo.trim());
+    if (billNo.trim()) formData.append("bill_no", billNo.trim());
     formData.append("total_amount", totalAmount.toString());
     formData.append("paid_amount", paid.toString());
     formData.append("payment_mode", paymentMode);
+    formData.append("cash_paid", cashValue.toString());
+    formData.append("online_paid", onlineValue.toString());
     formData.append("purchase_date", purchaseDate || todayStr);
 
     const itemsJson = JSON.stringify(
@@ -290,7 +336,10 @@ export default function PurchasesPage() {
       clearCart();
       setVendor(null);
       setVendorPhone("");
-      setPaidAmount("");
+      setCashPaid("0");
+      setOnlinePaid("");
+      setOnlinePaidEdited(false);
+      setBalanceDueMode(false);
       setBillNo("");
       setBillFile(null);
       setPurchaseDate(new Date().toISOString().split("T")[0]);
@@ -310,6 +359,7 @@ export default function PurchasesPage() {
 
   const flatCats = flattenCategories(categories);
   const total = items.reduce((acc, item) => acc + item.unit_cost * item.qty, 0);
+  const { paid } = getPaymentValues(total);
 
   return (
     <div className="max-w-6xl mx-auto space-y-6 p-4 text-left">
@@ -694,12 +744,12 @@ export default function PurchasesPage() {
           {/* Bill No and File */}
           <div className="md:col-span-2 space-y-4">
             <div className="space-y-2">
-              <label className="text-[10px] font-black uppercase text-muted-foreground">Bill Number (Required)</label>
+              <label className="text-[10px] font-black uppercase text-muted-foreground">Bill Number (Optional)</label>
               <Input
                 className="h-10 font-bold font-mono"
                 value={billNo}
                 onChange={(e) => setBillNo(e.target.value)}
-                placeholder="e.g. INV-2024-001"
+                placeholder="e.g. INV-2024-001 (optional)"
               />
             </div>
             <div className="space-y-2">
@@ -714,49 +764,75 @@ export default function PurchasesPage() {
             </div>
           </div>
 
-          <div className="space-y-4 md:col-span-2 grid grid-cols-2 gap-4">
-            {/* Payment Mode */}
-            <div className="space-y-2 col-span-2 sm:col-span-1">
-              <label className="text-[10px] font-black uppercase text-muted-foreground">Payment Mode</label>
-              <div className="flex gap-2">
+          <div className="space-y-4 md:col-span-2">
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <label className="text-[10px] font-black uppercase text-muted-foreground">Payment Split</label>
                 <Button
-                  variant={paymentMode === "CASH" ? "default" : "outline"}
-                  className="flex-1 font-bold"
-                  onClick={() => setPaymentMode("CASH")}
+                  type="button"
+                  variant={balanceDueMode ? "default" : "outline"}
+                  size="sm"
+                  className="font-bold text-xs"
+                  onClick={() => {
+                    if (balanceDueMode) {
+                      setBalanceDueMode(false);
+                      setCashPaid("0");
+                      setOnlinePaid("");
+                      setOnlinePaidEdited(false);
+                    } else {
+                      setBalanceDueMode(true);
+                      setCashPaid("0");
+                      setOnlinePaid("0");
+                    }
+                  }}
                 >
-                  CASH
-                </Button>
-                <Button
-                  variant={paymentMode === "ONLINE" ? "default" : "outline"}
-                  className="flex-1 font-bold"
-                  onClick={() => setPaymentMode("ONLINE")}
-                >
-                  ONLINE
+                  {balanceDueMode ? "BALANCE DUE SELECTED" : "SET FULL BILL AS BALANCE"}
                 </Button>
               </div>
+              <div className="flex items-center gap-3">
+                <label htmlFor="purchase-cash-paid" className="w-16 text-[10px] font-black uppercase text-muted-foreground">
+                  Cash (₹)
+                </label>
+                <Input
+                  id="purchase-cash-paid"
+                  type="number"
+                  min="0"
+                  step="any"
+                  className="h-11 text-base font-bold font-mono"
+                  value={balanceDueMode ? "0" : cashPaid}
+                  onChange={(event) => updatePaymentAmount("CASH", event.target.value)}
+                  placeholder="0"
+                />
+              </div>
+              <div className="flex items-center gap-3">
+                <label htmlFor="purchase-online-paid" className="w-16 text-[10px] font-black uppercase text-muted-foreground">
+                  Online (₹)
+                </label>
+                <Input
+                  id="purchase-online-paid"
+                  type="number"
+                  min="0"
+                  max={total}
+                  step="any"
+                  className="h-11 text-base font-bold font-mono"
+                  value={balanceDueMode ? "0" : onlinePaid === "" && !onlinePaidEdited ? total : onlinePaid}
+                  onChange={(event) => updatePaymentAmount("ONLINE", event.target.value)}
+                  placeholder="0"
+                />
+              </div>
+              <p className="text-[11px] font-mono font-bold text-muted-foreground">
+                Total Paid: ₹{paid.toLocaleString("en-IN")}
+              </p>
             </div>
 
-            {/* Paid Amount */}
-            <div className="space-y-2 col-span-2 sm:col-span-1">
-              <label className="text-[10px] font-black uppercase text-muted-foreground">Paid Amount</label>
-              <Input
-                type="number"
-                className="h-10 font-bold font-mono"
-                value={paidAmount}
-                onChange={(e) => setPaidAmount(e.target.value)}
-                placeholder={`${total} (full)`}
-              />
-            </div>
-
-            {/* Grand Total */}
-            <div className="space-y-2 col-span-2 mt-4 text-right">
+            <div className="space-y-2 mt-4 text-right">
               <label className="text-[10px] font-black uppercase text-muted-foreground">Total Bill Amount</label>
               <p className="text-4xl font-black text-primary font-mono tracking-tighter">
                 ₹{total.toLocaleString("en-IN")}
               </p>
-              {paidAmount && parseFloat(paidAmount) < total && (
+              {paid < total && (
                 <Badge variant="destructive" className="text-[10px] font-bold mt-1">
-                  UNPAID / BALANCE DUE: ₹{(total - parseFloat(paidAmount)).toLocaleString("en-IN")}
+                  UNPAID / BALANCE DUE: ₹{(total - paid).toLocaleString("en-IN")}
                 </Badge>
               )}
             </div>
@@ -765,7 +841,7 @@ export default function PurchasesPage() {
 
         <Button
           size="lg"
-          disabled={items.length === 0 || !vendor || !billNo.trim() || submitting}
+          disabled={items.length === 0 || !vendor || submitting}
           onClick={handleGeneratePurchase}
           className="w-full h-16 px-12 text-xl font-black rounded-xl shadow-xl hover:scale-[1.01] transition-transform"
         >

@@ -30,6 +30,7 @@ class Product(Base):
     added_date = Column(DateTime, default=datetime.datetime.utcnow, nullable=True)
 
     stock_logs = relationship("StockLog", back_populates="product")
+    batches = relationship("ProductBatch", back_populates="product")
 
 class StockLog(Base):
     __tablename__ = "stock_logs"
@@ -60,6 +61,7 @@ class Stakeholder(Base):
     
     transactions = relationship("Transaction", back_populates="stakeholder")
     purchase_bills = relationship("PurchaseBill", back_populates="vendor")
+    repayments = relationship("DebtRepayment", back_populates="stakeholder")
 
 # --- 3. AUTHENTICATION & STAFF MODULE ---
 
@@ -85,7 +87,7 @@ class PurchaseBill(Base):
     __tablename__ = "purchase_bills"
     id = Column(Integer, primary_key=True, index=True)
     vendor_id = Column(Integer, ForeignKey("stakeholders.id"))
-    bill_no = Column(String, unique=True, index=True)
+    bill_no = Column(String, unique=True, index=True, nullable=True)
     total_amount = Column(Float)
     file_path = Column(String, nullable=True) # Digital copy path
     date = Column(DateTime, default=datetime.datetime.utcnow)
@@ -104,7 +106,9 @@ class Transaction(Base):
     type = Column(String) # 'SALE', 'PURCHASE', 'RETURN'
     total_amount = Column(Float, nullable=False)
     paid_amount = Column(Float, default=0.0)
-    payment_mode = Column(String) # 'CASH', 'ONLINE'
+    cash_paid = Column(Float, default=0.0)
+    online_paid = Column(Float, default=0.0)
+    payment_mode = Column(String) # 'CASH', 'ONLINE', 'MIXED'
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
     stakeholder = relationship("Stakeholder", back_populates="transactions")
@@ -113,6 +117,8 @@ class Transaction(Base):
 
     @property
     def cash_flow_direction(self):
+        if self.type == "EXCHANGE":
+            return "INWARD" if (self.cash_paid or 0.0) >= 0 else "OUTWARD"
         return "INWARD" if self.type == "SALE" else "OUTWARD"
 
 class TransactionItem(Base):
@@ -126,6 +132,35 @@ class TransactionItem(Base):
 
     transaction = relationship("Transaction", back_populates="items")
     product = relationship("Product")
+
+
+class ProductBatch(Base):
+    __tablename__ = "product_batches"
+    id = Column(Integer, primary_key=True, index=True)
+    product_id = Column(Integer, ForeignKey("products.id"), nullable=False, index=True)
+    purchase_transaction_id = Column(Integer, ForeignKey("transactions.id"), nullable=True)
+    received_at = Column(DateTime, nullable=False, index=True)
+    unit_cost = Column(Float, nullable=False)
+    quantity_received = Column(Integer, nullable=False)
+    quantity_remaining = Column(Integer, nullable=False)
+    source = Column(String, nullable=False, default="PURCHASE")
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+    product = relationship("Product", back_populates="batches")
+    purchase_transaction = relationship("Transaction")
+    allocations = relationship("SaleBatchAllocation", back_populates="batch")
+
+
+class SaleBatchAllocation(Base):
+    __tablename__ = "sale_batch_allocations"
+    id = Column(Integer, primary_key=True, index=True)
+    transaction_item_id = Column(Integer, ForeignKey("transaction_items.id"), unique=True, nullable=False)
+    batch_id = Column(Integer, ForeignKey("product_batches.id"), nullable=False, index=True)
+    quantity = Column(Integer, nullable=False)
+
+    transaction_item = relationship("TransactionItem")
+    batch = relationship("ProductBatch", back_populates="allocations")
+
 
 class Expense(Base):
     __tablename__ = "expenses"
@@ -208,10 +243,67 @@ class StockValueCache(Base):
     id = Column(Integer, primary_key=True, index=True)
     period_type = Column(String, index=True)              # 'day', 'month', 'year'
     period_key = Column(String, unique=True, index=True)  # 'YYYY-MM-DD', 'YYYY-MM', 'YYYY'
-    total_value = Column(Float, default=0.0)             # Σ(cost_price * current_stock)
-    total_units = Column(Integer, default=0)             # Σ(current_stock)
+    total_value = Column(Float, default=0.0)             # Remaining batch cost value
+    total_units = Column(Integer, default=0)             # Remaining batch units
     stock_sold_value = Column(Float, default=0.0)         # ₹ worth of stock sold in period
     stock_bought_value = Column(Float, default=0.0)       # ₹ worth of stock bought in period
     units_sold = Column(Integer, default=0)
     units_bought = Column(Integer, default=0)
+
+
+# --- 10. DEBT REPAYMENTS ---
+class DebtRepayment(Base):
+    __tablename__ = "debt_repayments"
+    id = Column(Integer, primary_key=True, index=True)
+    stakeholder_id = Column(Integer, ForeignKey("stakeholders.id"), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    direction = Column(String, nullable=False)  # 'RECEIVABLE_REPAID' (Customer->You) or 'PAYABLE_REPAID' (You->Vendor)
+    amount = Column(Float, nullable=False)
+    cash_amount = Column(Float, default=0.0)
+    online_amount = Column(Float, default=0.0)
+    payment_mode = Column(String, default="CASH")  # 'CASH', 'ONLINE', 'MIXED'
+    balance_before = Column(Float, default=0.0)
+    balance_after = Column(Float, default=0.0)
+    note = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+    stakeholder = relationship("Stakeholder", back_populates="repayments")
+    user = relationship("User")
     recorded_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+
+# --- 11. EXCHANGE BILLS ---
+class ExchangeBill(Base):
+    __tablename__ = "exchange_bills"
+    id = Column(Integer, primary_key=True, index=True)
+    transaction_id = Column(Integer, ForeignKey("transactions.id"), unique=True, nullable=False)
+    original_transaction_id = Column(Integer, ForeignKey("transactions.id"), nullable=False)
+    customer_id = Column(Integer, ForeignKey("stakeholders.id"), nullable=False)
+    exchange_date = Column(DateTime, nullable=False, index=True)
+    cash_taken = Column(Float, default=0.0, nullable=False)
+    cash_given = Column(Float, default=0.0, nullable=False)
+    note = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+    transaction = relationship("Transaction", foreign_keys=[transaction_id])
+    original_transaction = relationship("Transaction", foreign_keys=[original_transaction_id])
+    customer = relationship("Stakeholder")
+    items = relationship("ExchangeBillItem", back_populates="exchange", cascade="all, delete-orphan")
+
+
+class ExchangeBillItem(Base):
+    __tablename__ = "exchange_bill_items"
+    id = Column(Integer, primary_key=True, index=True)
+    exchange_id = Column(Integer, ForeignKey("exchange_bills.id"), nullable=False, index=True)
+    original_transaction_item_id = Column(Integer, ForeignKey("transaction_items.id"), nullable=True)
+    product_id = Column(Integer, ForeignKey("products.id"), nullable=False)
+    batch_id = Column(Integer, ForeignKey("product_batches.id"), nullable=True)
+    direction = Column(String, nullable=False)  # RETURNED or GIVEN
+    quantity = Column(Integer, nullable=False)
+    unit_price = Column(Float, nullable=False)
+    cost_price = Column(Float, nullable=False)
+
+    exchange = relationship("ExchangeBill", back_populates="items")
+    original_transaction_item = relationship("TransactionItem")
+    product = relationship("Product")
+    batch = relationship("ProductBatch")

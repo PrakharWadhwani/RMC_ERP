@@ -2,11 +2,14 @@ import os
 import shutil
 import json
 import datetime
+import uuid
+import math
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 from typing import List, Optional
 import models, database, auth, schemas
+from inventory_batches import ensure_inventory_batches
 
 # NOTICE: To easily display files in the frontend, remember to mount this local directory
 # in your main app file (e.g. main.py) using the following line:
@@ -21,16 +24,20 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 @router.post("/")
 def make_bulk_purchase(
     vendor_id: int = Form(...),
-    bill_no: str = Form(...),
+    bill_no: Optional[str] = Form(None),
     total_amount: float = Form(...),
     paid_amount: float = Form(...),
     payment_mode: str = Form(...),
+    cash_paid: Optional[float] = Form(None),
+    online_paid: Optional[float] = Form(None),
     items_json: str = Form(...), # Sent as a JSON string from frontend
     purchase_date: Optional[str] = Form(None), # YYYY-MM-DD or ISO
     file: UploadFile = File(None), # Optional digital copy
     db: Session = Depends(database.get_db),
     current_user: models.User = Depends(auth.get_current_user)
 ):
+    bill_no = bill_no.strip() if bill_no and bill_no.strip() else None
+
     # Parse purchase date if provided
     parsed_date = datetime.datetime.utcnow()
     if purchase_date and purchase_date.strip():
@@ -44,26 +51,54 @@ def make_bulk_purchase(
             parsed_date = datetime.datetime.utcnow()
 
     # 1. Prevent duplicate Bill Numbers
-    existing_bill = db.query(models.PurchaseBill).filter(models.PurchaseBill.bill_no == bill_no).first()
-    if existing_bill:
-        raise HTTPException(status_code=400, detail="This Bill Number is already recorded.")
+    if bill_no:
+        existing_bill = db.query(models.PurchaseBill).filter(models.PurchaseBill.bill_no == bill_no).first()
+        if existing_bill:
+            raise HTTPException(status_code=400, detail="This Bill Number is already recorded.")
 
     # 2. Handle File Upload
     saved_path = None
     if file:
         file_ext = file.filename.split(".")[-1]
-        file_name = f"vendor_{vendor_id}_bill_{bill_no}.{file_ext}"
+        bill_ref = bill_no or uuid.uuid4().hex
+        file_name = f"vendor_{vendor_id}_bill_{bill_ref}.{file_ext}"
         saved_path = os.path.join(UPLOAD_DIR, file_name)
         with open(saved_path, "wb+") as buffer:
             shutil.copyfileobj(file.file, buffer)
 
     # 3. Create Master Transaction
+    pmode = (payment_mode or "CASH").upper()
+    if not math.isfinite(total_amount) or not math.isfinite(paid_amount):
+        raise HTTPException(status_code=400, detail="Purchase amounts must be valid numbers.")
+    if paid_amount < 0 or paid_amount > total_amount + 0.01:
+        raise HTTPException(status_code=400, detail="Paid amount must be between zero and the purchase total.")
+    if cash_paid is not None or online_paid is not None:
+        if (
+            (cash_paid is not None and not math.isfinite(cash_paid))
+            or (online_paid is not None and not math.isfinite(online_paid))
+        ):
+            raise HTTPException(status_code=400, detail="Cash and online amounts must be valid numbers.")
+        cash_amt = round(cash_paid or 0.0, 2)
+        online_amt = round(online_paid or 0.0, 2)
+        if cash_amt < 0 or online_amt < 0:
+            raise HTTPException(status_code=400, detail="Cash and online amounts cannot be negative.")
+        if abs(cash_amt + online_amt - paid_amount) > 0.01:
+            raise HTTPException(status_code=400, detail="Cash and online amounts must add up to the paid amount.")
+        if cash_amt + online_amt > total_amount + 0.01:
+            raise HTTPException(status_code=400, detail="Cash and online amounts cannot exceed the purchase total.")
+        pmode = "MIXED" if cash_amt > 0 and online_amt > 0 else "ONLINE" if online_amt > 0 else "CASH"
+    else:
+        cash_amt = paid_amount if pmode == "CASH" else 0.0
+        online_amt = paid_amount if pmode == "ONLINE" else 0.0
+
     new_transaction = models.Transaction(
         stakeholder_id=vendor_id,
         type="PURCHASE",
         total_amount=total_amount,
         paid_amount=paid_amount,
-        payment_mode=payment_mode,
+        cash_paid=cash_amt,
+        online_paid=online_amt,
+        payment_mode=pmode,
         user_id=current_user.id,
         created_at=parsed_date
     )
@@ -83,6 +118,7 @@ def make_bulk_purchase(
 
     # 5. Process Stock Items
     items = json.loads(items_json)
+    ensure_inventory_batches(db, [item["product_id"] for item in items])
     for item in items:
         product = db.query(models.Product).filter(models.Product.id == item['product_id']).first()
         if not product: continue
@@ -96,11 +132,20 @@ def make_bulk_purchase(
             quantity=item['quantity'],
             unit_price=item['unit_cost']
         ))
+        db.add(models.ProductBatch(
+            product_id=product.id,
+            purchase_transaction_id=new_transaction.id,
+            received_at=parsed_date,
+            unit_cost=item['unit_cost'],
+            quantity_received=item['quantity'],
+            quantity_remaining=item['quantity'],
+            source="PURCHASE",
+        ))
 
         db.add(models.StockLog(
             product_id=product.id,
             change_amount=item['quantity'],
-            reason=f"PURCHASE: Bill {bill_no}"
+            reason=f"PURCHASE: Bill {bill_no}" if bill_no else "PURCHASE"
         ))
 
     # 6. Update Vendor Udhaar (Balance)
@@ -115,11 +160,10 @@ def make_bulk_purchase(
         balance = models.SystemBalance(cash_balance=0.0, bank_balance=0.0)
         db.add(balance)
         
-    if paid_amount > 0:
-        if payment_mode.upper() == "CASH":
-            balance.cash_balance -= paid_amount
-        elif payment_mode.upper() == "ONLINE":
-            balance.bank_balance -= paid_amount
+    if cash_amt > 0:
+        balance.cash_balance -= cash_amt
+    if online_amt > 0:
+        balance.bank_balance -= online_amt
 
     db.commit()
 

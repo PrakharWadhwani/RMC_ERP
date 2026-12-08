@@ -24,24 +24,33 @@ import { Input } from "../../components/ui/input";
 import BillOverlay from "../../components/BillOverlay";
 import api from "../../lib/api";
 import type { BillOverlayData } from "../../lib/types";
+import type { ExchangeBillDetails } from "../../lib/types";
 
 interface FilteredLedgerRecord {
   id: number;
   stakeholder_id: number | null;
   stakeholder_name?: string | null;
   user_id: number;
-  type: "SALE" | "PURCHASE" | "RETURN";
+  type: "SALE" | "PURCHASE" | "RETURN" | "EXCHANGE";
   total_amount: number;
   paid_amount: number;
+  cash_paid?: number;
+  online_paid?: number;
   payment_mode: string;
   created_at: string;
   bill_no?: string;
   items: Array<{
+    id?: number;
     product_id: number;
     product_name?: string;
+    model_no?: string | null;
     quantity: number;
     unit_price: number;
+    total_price?: number;
+    exchange_side?: "RETURNED" | "GIVEN";
+    batch_label?: string | null;
   }>;
+  exchange_details?: ExchangeBillDetails;
 }
 
 interface FilteredLedgerResponse {
@@ -65,7 +74,7 @@ export default function BillsLedgerPage() {
   const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthStr);
   const [selectedYear, setSelectedYear] = useState<string>(currentYearStr);
 
-  const [typeFilter, setTypeFilter] = useState<"ALL" | "SALE" | "PURCHASE">("ALL");
+  const [typeFilter, setTypeFilter] = useState<"ALL" | "SALE" | "PURCHASE" | "EXCHANGE">("ALL");
 
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<FilteredLedgerResponse | null>(null);
@@ -118,14 +127,21 @@ export default function BillsLedgerPage() {
       stakeholder_name: txn.stakeholder_name || (txn.type === "SALE" ? "Walk-in Customer" : "Vendor"),
       total_amount: txn.total_amount,
       paid_amount: txn.paid_amount,
+      cash_paid: txn.cash_paid,
+      online_paid: txn.online_paid,
       payment_mode: txn.payment_mode,
       description: `${txn.type} Bill ${txn.bill_no || "#" + txn.id}`,
+      exchange_details: txn.exchange_details,
       items: txn.items.map((i) => ({
+        id: i.id,
         product_id: i.product_id,
         product_name: i.product_name || `Product ${i.product_id}`,
+        model_no: i.model_no,
         quantity: i.quantity,
         unit_price: i.unit_price,
-        total_price: i.quantity * i.unit_price,
+        total_price: i.total_price ?? i.quantity * i.unit_price,
+        exchange_side: i.exchange_side,
+        batch_label: i.batch_label,
       })),
     });
   };
@@ -270,6 +286,14 @@ export default function BillsLedgerPage() {
             >
               Purchases
             </Button>
+            <Button
+              variant={typeFilter === "EXCHANGE" ? "secondary" : "ghost"}
+              size="sm"
+              onClick={() => setTypeFilter("EXCHANGE")}
+              className="text-xs font-bold uppercase text-cyan-300"
+            >
+              Exchanges
+            </Button>
           </div>
         </div>
       </Card>
@@ -314,8 +338,8 @@ export default function BillsLedgerPage() {
               <TableHead className="font-black uppercase text-[10px]">Type</TableHead>
               <TableHead className="font-black uppercase text-[10px]">Party / Customer / Vendor</TableHead>
               <TableHead className="font-black uppercase text-[10px]">Mode</TableHead>
-              <TableHead className="font-black uppercase text-[10px] text-right">Total Amount</TableHead>
-              <TableHead className="font-black uppercase text-[10px] text-right">Paid</TableHead>
+              <TableHead className="font-black uppercase text-[10px] text-right">Total / Shop Side</TableHead>
+              <TableHead className="font-black uppercase text-[10px] text-right">Paid / Net Cash</TableHead>
               <TableHead className="font-black uppercase text-[10px] text-center w-[90px]">Action</TableHead>
             </TableRow>
           </TableHeader>
@@ -337,7 +361,9 @@ export default function BillsLedgerPage() {
               </TableRow>
             ) : (
               data.records.map((bill) => {
-                const balanceDue = bill.total_amount - bill.paid_amount;
+                const balanceDue = bill.exchange_details ? 0 : bill.total_amount - bill.paid_amount;
+                const displayTotal = bill.exchange_details?.shop_side_total ?? bill.total_amount;
+                const displayPaid = bill.exchange_details?.cash_net ?? bill.paid_amount;
                 return (
                   <TableRow
                     key={bill.id}
@@ -368,11 +394,11 @@ export default function BillsLedgerPage() {
                       {bill.payment_mode}
                     </TableCell>
                     <TableCell className="text-right font-mono font-black text-xs text-white">
-                      ₹{bill.total_amount.toLocaleString("en-IN")}
+                      ₹{displayTotal.toLocaleString("en-IN")}
                     </TableCell>
                     <TableCell className="text-right font-mono text-xs">
-                      <span className={balanceDue > 0 ? "text-rose-400 font-bold" : "text-emerald-400 font-bold"}>
-                        ₹{bill.paid_amount.toLocaleString("en-IN")}
+                      <span className={bill.exchange_details ? "text-cyan-300 font-bold" : balanceDue > 0 ? "text-rose-400 font-bold" : "text-emerald-400 font-bold"}>
+                        ₹{displayPaid.toLocaleString("en-IN")}
                       </span>
                       {balanceDue > 0 && (
                         <span className="block text-[9px] text-rose-500 font-mono">
@@ -387,7 +413,7 @@ export default function BillsLedgerPage() {
                         className="h-7 text-[10px] font-bold uppercase gap-1"
                         onClick={() => openBillModal(bill)}
                       >
-                        <Eye className="h-3 w-3" /> View / Edit
+                        <Eye className="h-3 w-3" /> {bill.type === "EXCHANGE" ? "View" : "View / Edit"}
                       </Button>
                     </TableCell>
                   </TableRow>

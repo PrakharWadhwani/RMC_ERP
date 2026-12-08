@@ -23,10 +23,10 @@ interface BillOverlayProps {
 const formatCurrency = (value: number) => `₹${value.toLocaleString("en-IN", { minimumFractionDigits: 2 })}`;
 
 const getDirectionLabel = (type: BillOverlayData["type"]) =>
-  type === "SALE" ? "↑ INFLOW" : "↓ OUTFLOW";
+  type === "SALE" ? "↑ INFLOW" : type === "EXCHANGE" ? "↔ EXCHANGE" : "↓ OUTFLOW";
 
 const getDirectionClassName = (type: BillOverlayData["type"]) =>
-  type === "SALE" ? "text-emerald-400" : "text-rose-300";
+  type === "SALE" ? "text-emerald-400" : type === "EXCHANGE" ? "text-cyan-300" : "text-rose-300";
 
 const normalizeStakeholderName = (input?: string | null) => {
   if (!input) {
@@ -49,7 +49,9 @@ export default function BillOverlay({ transactionId, onClose, initialData }: Bil
   const [isEditing, setIsEditing] = useState(false);
   const [editTotalAmount, setEditTotalAmount] = useState("");
   const [editPaidAmount, setEditPaidAmount] = useState("");
-  const [editPaymentMode, setEditPaymentMode] = useState<"CASH" | "ONLINE">("CASH");
+  const [editCashPaid, setEditCashPaid] = useState("");
+  const [editOnlinePaid, setEditOnlinePaid] = useState("");
+  const [editPaymentMode, setEditPaymentMode] = useState<"CASH" | "ONLINE" | "MIXED">("CASH");
   const [editDate, setEditDate] = useState("");
   const [editBillNo, setEditBillNo] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
@@ -58,7 +60,17 @@ export default function BillOverlay({ transactionId, onClose, initialData }: Bil
     if (!data) return;
     setEditTotalAmount(data.total_amount.toString());
     setEditPaidAmount(data.paid_amount.toString());
-    setEditPaymentMode(data.payment_mode === "ONLINE" ? "ONLINE" : "CASH");
+    const cPaid = data.cash_paid ?? (data.payment_mode === "ONLINE" ? 0 : data.paid_amount);
+    const oPaid = data.online_paid ?? (data.payment_mode === "ONLINE" ? data.paid_amount : 0);
+    setEditCashPaid(cPaid.toString());
+    setEditOnlinePaid(oPaid.toString());
+    if (data.payment_mode === "MIXED" || (cPaid > 0 && oPaid > 0)) {
+      setEditPaymentMode("MIXED");
+    } else if (data.payment_mode === "ONLINE") {
+      setEditPaymentMode("ONLINE");
+    } else {
+      setEditPaymentMode("CASH");
+    }
     const dStr = data.date ? new Date(data.date).toISOString().split("T")[0] : new Date().toISOString().split("T")[0];
     setEditDate(dStr);
     const descMatch = (data.description || "").match(/(?:bill|inv(?:oice)?)\s*#?\s*([a-zA-Z0-9\-_]+)/i);
@@ -73,13 +85,25 @@ export default function BillOverlay({ transactionId, onClose, initialData }: Bil
     try {
       setSavingEdit(true);
       const totalNum = parseFloat(editTotalAmount) || data.total_amount;
-      const paidNum = parseFloat(editPaidAmount) || 0;
+      let cashNum = 0;
+      let onlineNum = 0;
+      let paidNum = 0;
+
+      if (editPaymentMode === "MIXED") {
+        cashNum = parseFloat(editCashPaid) || 0;
+        onlineNum = parseFloat(editOnlinePaid) || 0;
+        paidNum = cashNum + onlineNum;
+      } else {
+        paidNum = parseFloat(editPaidAmount) || 0;
+        if (editPaymentMode === "ONLINE") onlineNum = paidNum;
+        else cashNum = paidNum;
+      }
 
       if (data.type === "PURCHASE") {
         const formData = new FormData();
         formData.append("total_amount", totalNum.toString());
         formData.append("paid_amount", paidNum.toString());
-        formData.append("payment_mode", editPaymentMode);
+        formData.append("payment_mode", editPaymentMode === "MIXED" ? "ONLINE" : editPaymentMode);
         formData.append("purchase_date", editDate);
         if (editBillNo.trim()) {
           formData.append("bill_no", editBillNo.trim());
@@ -92,6 +116,8 @@ export default function BillOverlay({ transactionId, onClose, initialData }: Bil
         await api.put(`/transactions/${transactionId}`, {
           total_amount: totalNum,
           paid_amount: paidNum,
+          cash_paid: cashNum,
+          online_paid: onlineNum,
           payment_mode: editPaymentMode,
           created_at: editDate ? new Date(editDate).toISOString() : undefined,
           bill_no: editBillNo.trim() || undefined,
@@ -105,6 +131,8 @@ export default function BillOverlay({ transactionId, onClose, initialData }: Bil
               ...prev,
               total_amount: totalNum,
               paid_amount: paidNum,
+              cash_paid: cashNum,
+              online_paid: onlineNum,
               payment_mode: editPaymentMode,
               date: editDate ? new Date(editDate).toISOString() : prev.date,
               description: editBillNo ? `Purchase bill ${editBillNo}` : prev.description,
@@ -395,22 +423,26 @@ export default function BillOverlay({ transactionId, onClose, initialData }: Bil
                     Ledger View
                   </p>
                   <h2 className="mt-2 text-2xl font-black uppercase tracking-tight sm:text-3xl">
-                    Transaction #{transactionId}
+                    {data?.exchange_details
+                      ? `Exchange ${data.exchange_details.bill_no}`
+                      : `Transaction #${transactionId}`}
                   </h2>
                   <p className="mt-1 text-sm text-muted-foreground">
                     {data?.date ? new Date(data.date).toLocaleString() : "Loading details..."}
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={openEditModal}
-                    className="h-9 px-3 text-xs font-black uppercase tracking-wider border-amber-500/50 bg-amber-500/10 text-amber-300 hover:bg-amber-500 hover:text-black gap-1.5 transition-all shadow-sm"
-                  >
-                    <Edit3 className="h-3.5 w-3.5 stroke-[2.5]" /> Edit Record
-                  </Button>
+                  {data?.type === "SALE" || data?.type === "PURCHASE" ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={openEditModal}
+                      className="h-9 px-3 text-xs font-black uppercase tracking-wider border-amber-500/50 bg-amber-500/10 text-amber-300 hover:bg-amber-500 hover:text-black gap-1.5 transition-all shadow-sm"
+                    >
+                      <Edit3 className="h-3.5 w-3.5 stroke-[2.5]" /> Edit Record
+                    </Button>
+                  ) : null}
                   <Button
                     type="button"
                     variant="ghost"
@@ -450,6 +482,8 @@ export default function BillOverlay({ transactionId, onClose, initialData }: Bil
                                   ? "bg-emerald-500/15 text-emerald-300"
                                   : data.type === "PURCHASE"
                                   ? "bg-rose-500/15 text-rose-200"
+                                  : data.type === "EXCHANGE"
+                                  ? "bg-cyan-500/15 text-cyan-200"
                                   : "bg-amber-500/15 text-amber-200"
                               }
                             >
@@ -475,7 +509,7 @@ export default function BillOverlay({ transactionId, onClose, initialData }: Bil
                           <Card className="border-2 border-white/10 bg-zinc-900/70">
                             <CardContent className="p-4">
                               <p className="text-[10px] font-black uppercase tracking-[0.25em] text-muted-foreground">
-                                Total
+                                {data.exchange_details ? "Shop Side Total" : "Total"}
                               </p>
                               <p className="mt-2 text-lg font-black font-mono">
                                 {formatCurrency(Number(data.total_amount))}
@@ -485,25 +519,50 @@ export default function BillOverlay({ transactionId, onClose, initialData }: Bil
                           <Card className="border-2 border-white/10 bg-zinc-900/70">
                             <CardContent className="p-4">
                               <p className="text-[10px] font-black uppercase tracking-[0.25em] text-muted-foreground">
-                                Paid
+                                {data.exchange_details ? "Net Cash Flow" : "Paid"}
                               </p>
                               <p className="mt-2 text-lg font-black font-mono">
-                                {formatCurrency(Number(data.paid_amount))}
+                                {formatCurrency(
+                                  data.exchange_details
+                                    ? data.exchange_details.cash_net
+                                    : Number(data.paid_amount)
+                                )}
                               </p>
+                              {(data.payment_mode === "MIXED" ||
+                                ((data.cash_paid ?? 0) > 0 && (data.online_paid ?? 0) > 0)) && (
+                                <p className="mt-1 text-[10px] font-mono text-zinc-400">
+                                  Cash: ₹{Number(data.cash_paid ?? 0).toLocaleString("en-IN")} • Online: ₹{Number(data.online_paid ?? 0).toLocaleString("en-IN")}
+                                </p>
+                              )}
                             </CardContent>
                           </Card>
                           <Card className="border-2 border-white/10 bg-zinc-900/70">
                             <CardContent className="p-4">
                               <p className="text-[10px] font-black uppercase tracking-[0.25em] text-muted-foreground">
-                                Balance Due
+                                {data.exchange_details ? "Cash To Balance" : "Balance Due"}
                               </p>
                               <p
                                 className={`mt-2 text-lg font-black font-mono ${
-                                  balanceDue > 0 ? "text-rose-300" : "text-emerald-400"
+                                  data.exchange_details
+                                    ? "text-cyan-200"
+                                    : balanceDue > 0
+                                    ? "text-rose-300"
+                                    : "text-emerald-400"
                                 }`}
                               >
-                                {formatCurrency(balanceDue)}
+                                {data.exchange_details
+                                  ? formatCurrency(Math.abs(data.exchange_details.difference_to_balance))
+                                  : formatCurrency(balanceDue)}
                               </p>
+                              {data.exchange_details ? (
+                                <p className="mt-1 text-[10px] font-bold uppercase text-zinc-400">
+                                  {data.exchange_details.difference_to_balance > 0
+                                    ? "Suggested cash taken"
+                                    : data.exchange_details.difference_to_balance < 0
+                                    ? "Suggested cash given"
+                                    : "Already balanced"}
+                                </p>
+                              ) : null}
                             </CardContent>
                           </Card>
                         </div>
@@ -586,6 +645,50 @@ export default function BillOverlay({ transactionId, onClose, initialData }: Bil
                       </div>
                     </div>
 
+                    {data.exchange_details ? (
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <Card className="border-2 border-emerald-500/20 bg-emerald-950/20">
+                          <CardContent className="p-4">
+                            <p className="text-[10px] font-black uppercase tracking-[0.2em] text-emerald-300">
+                              Customer Returns + Cash Taken
+                            </p>
+                            <p className="mt-2 text-xl font-black font-mono">
+                              {formatCurrency(data.exchange_details.customer_side_total)}
+                            </p>
+                            <p className="mt-1 text-xs text-zinc-400">
+                              Returned items {formatCurrency(data.exchange_details.returned_total)} · Cash taken {formatCurrency(data.exchange_details.cash_taken)}
+                            </p>
+                          </CardContent>
+                        </Card>
+                        <Card className="border-2 border-cyan-500/20 bg-cyan-950/20">
+                          <CardContent className="p-4">
+                            <p className="text-[10px] font-black uppercase tracking-[0.2em] text-cyan-200">
+                              Replacements + Cash Given
+                            </p>
+                            <p className="mt-2 text-xl font-black font-mono">
+                              {formatCurrency(data.exchange_details.shop_side_total)}
+                            </p>
+                            <p className="mt-1 text-xs text-zinc-400">
+                              Replacement items {formatCurrency(data.exchange_details.given_total)} · Cash given {formatCurrency(data.exchange_details.cash_given)}
+                            </p>
+                          </CardContent>
+                        </Card>
+                        <div className="sm:col-span-2 rounded-xl border border-white/10 bg-zinc-900/70 p-4">
+                          <p className="text-[10px] font-black uppercase tracking-[0.2em] text-muted-foreground">
+                            Original Sale & Profit Adjustment
+                          </p>
+                          <div className="mt-2 flex flex-wrap gap-x-6 gap-y-2 text-sm">
+                            <span>Original bill: <strong>{data.exchange_details.original_bill_no}</strong></span>
+                            <span>Sale date: <strong>{data.exchange_details.original_sale_date ? new Date(data.exchange_details.original_sale_date).toLocaleDateString() : "—"}</strong></span>
+                            <span>Exchange profit impact: <strong>{formatCurrency(data.exchange_details.profit_adjustment)}</strong></span>
+                          </div>
+                          {data.exchange_details.note ? (
+                            <p className="mt-2 text-sm text-zinc-300">Note: {data.exchange_details.note}</p>
+                          ) : null}
+                        </div>
+                      </div>
+                    ) : null}
+
                     {/* Products table */}
                     {data.type !== "EXPENSE" ? (
                       <div className="rounded-2xl border border-white/10 bg-zinc-900/70 p-4">
@@ -624,14 +727,14 @@ export default function BillOverlay({ transactionId, onClose, initialData }: Bil
                                 </TableRow>
                               </TableHeader>
                               <TableBody>
-                                {data.items.map((item) => {
+                                {data.items.map((item, index) => {
                                   const thumbnail = resolveAssetUrl(
                                     productImages[item.product_id] ?? null
                                   );
 
                                   return (
                                     <TableRow
-                                      key={`${data.id}-${item.product_id}`}
+                                      key={item.id ?? `${data.id}-${item.exchange_side ?? "item"}-${item.product_id}-${index}`}
                                       className="cursor-pointer border-b border-white/10 hover:bg-white/5"
                                       onClick={() => setActiveProductId(item.product_id)}
                                     >
@@ -650,6 +753,21 @@ export default function BillOverlay({ transactionId, onClose, initialData }: Bil
                                           )}
                                           <div>
                                             <p className="font-bold">{item.product_name}</p>
+                                            {item.batch_label ? (
+                                              <p className="mt-1 text-[10px] text-muted-foreground">{item.batch_label}</p>
+                                            ) : null}
+                                            {item.exchange_side ? (
+                                              <Badge
+                                                variant="outline"
+                                                className={`mt-1 text-[9px] ${
+                                                  item.exchange_side === "RETURNED"
+                                                    ? "border-amber-500/40 text-amber-200"
+                                                    : "border-cyan-500/40 text-cyan-200"
+                                                }`}
+                                              >
+                                                {item.exchange_side}
+                                              </Badge>
+                                            ) : null}
                                           </div>
                                         </div>
                                       </TableCell>
@@ -783,8 +901,55 @@ export default function BillOverlay({ transactionId, onClose, initialData }: Bil
                 >
                   ONLINE
                 </Button>
+                {data?.type !== "PURCHASE" && (
+                  <Button
+                    type="button"
+                    variant={editPaymentMode === "MIXED" ? "default" : "outline"}
+                    onClick={() => setEditPaymentMode("MIXED")}
+                    className="flex-1 font-bold text-xs"
+                  >
+                    BOTH
+                  </Button>
+                )}
               </div>
             </div>
+
+            {editPaymentMode === "MIXED" && (
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label className="text-[10px] font-bold uppercase text-zinc-400">
+                    Cash Paid (₹)
+                  </Label>
+                  <Input
+                    type="number"
+                    step="any"
+                    value={editCashPaid}
+                    onChange={(e) => {
+                      setEditCashPaid(e.target.value);
+                      const sum = (parseFloat(e.target.value) || 0) + (parseFloat(editOnlinePaid) || 0);
+                      setEditPaidAmount(sum.toString());
+                    }}
+                    className="font-mono font-bold text-sm bg-zinc-900 border-zinc-700"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-[10px] font-bold uppercase text-zinc-400">
+                    Online Paid (₹)
+                  </Label>
+                  <Input
+                    type="number"
+                    step="any"
+                    value={editOnlinePaid}
+                    onChange={(e) => {
+                      setEditOnlinePaid(e.target.value);
+                      const sum = (parseFloat(editCashPaid) || 0) + (parseFloat(e.target.value) || 0);
+                      setEditPaidAmount(sum.toString());
+                    }}
+                    className="font-mono font-bold text-sm bg-zinc-900 border-zinc-700"
+                  />
+                </div>
+              </div>
+            )}
 
             <Button
               type="submit"

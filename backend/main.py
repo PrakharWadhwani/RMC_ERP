@@ -9,8 +9,9 @@ load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 from database import engine, Base, SessionLocal, start_csv_sync_worker, stop_and_flush_csv_sync
 from db_sync import sync_csv_to_db
+from inventory_batches import ensure_inventory_batches
 # Correct imports for your separated structure
-from routers import inventory, sales, purchase, dashboard, customers, vendors, finances, salary, search
+from routers import inventory, sales, purchase, dashboard, customers, vendors, finances, salary, search, repayments, exchanges
 import auth
 
 # Ensure tables exist (do NOT drop existing data in SQLite mode)
@@ -60,6 +61,8 @@ app.include_router(finances.router)
 app.include_router(search.router)
 app.include_router(auth.router)
 app.include_router(salary.router)
+app.include_router(repayments.router)
+app.include_router(exchanges.router)
 
 from drive_sync import sync_to_cloud
 @app.post("/api/sync/cloud")
@@ -99,9 +102,53 @@ def startup_restore_from_csv():
     except Exception as e:
         print(f"[STARTUP] products migration skipped: {e}")
 
+    # Ensure transactions has cash_paid and online_paid columns + backfill legacy rows
+    try:
+        from sqlalchemy import text
+        with engine.begin() as conn:
+            columns = conn.execute(text("PRAGMA table_info(transactions)")).fetchall()
+            col_names = {row[1] for row in columns}
+            if "cash_paid" not in col_names:
+                conn.execute(text("ALTER TABLE transactions ADD COLUMN cash_paid FLOAT DEFAULT 0.0"))
+                print("[STARTUP] Added cash_paid column to transactions table")
+            if "online_paid" not in col_names:
+                conn.execute(text("ALTER TABLE transactions ADD COLUMN online_paid FLOAT DEFAULT 0.0"))
+                print("[STARTUP] Added online_paid column to transactions table")
+            conn.execute(text("""
+                UPDATE transactions
+                SET cash_paid = paid_amount
+                WHERE UPPER(COALESCE(payment_mode, 'CASH')) = 'CASH'
+                  AND COALESCE(cash_paid, 0.0) = 0.0
+                  AND COALESCE(online_paid, 0.0) = 0.0
+                  AND COALESCE(paid_amount, 0.0) > 0.0
+            """))
+            conn.execute(text("""
+                UPDATE transactions
+                SET online_paid = paid_amount
+                WHERE UPPER(COALESCE(payment_mode, '')) = 'ONLINE'
+                  AND COALESCE(cash_paid, 0.0) = 0.0
+                  AND COALESCE(online_paid, 0.0) = 0.0
+                  AND COALESCE(paid_amount, 0.0) > 0.0
+            """))
+    except Exception as e:
+        print(f"[STARTUP] transactions migration skipped: {e}")
+
+    # Ensure existing exchange bill rows can retain their selected stock batch.
+    try:
+        from sqlalchemy import text
+        with engine.begin() as conn:
+            columns = conn.execute(text("PRAGMA table_info(exchange_bill_items)")).fetchall()
+            if columns and not any(row[1] == "batch_id" for row in columns):
+                conn.execute(text("ALTER TABLE exchange_bill_items ADD COLUMN batch_id INTEGER"))
+                print("[STARTUP] Added batch_id column to exchange_bill_items table")
+    except Exception as e:
+        print(f"[STARTUP] exchange bill batch migration skipped: {e}")
+
     db = SessionLocal()
     try:
         sync_csv_to_db(db)
+        ensure_inventory_batches(db)
+        db.commit()
         finances.refresh_stock_value_cache(db)
         print("[STARTUP] Stock value cache initialized")
     except Exception as e:

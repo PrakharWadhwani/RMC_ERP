@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { ChevronsUpDown, Plus, Trash2, Loader2, Search, UserPlus, Receipt } from "lucide-react";
+import { ChevronsUpDown, Plus, Trash2, Loader2, Search, UserPlus, Receipt, Calendar } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { Button } from "../../components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "../../components/ui/command";
@@ -15,11 +15,16 @@ import { Badge } from "../../components/ui/badge";
 import { Switch } from "../../components/ui/switch";
 import { useCartStore } from "../../store/useCartStore";
 import api from "../../lib/api";
-import type { Product, Stakeholder } from "../../lib/types";
+import type { Product, ProductBatch, Stakeholder } from "../../lib/types";
 
 export default function SalesPage() {
+  const todayStr = new Date().toISOString().split("T")[0];
   const [open, setOpen] = useState(false);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const [productBatches, setProductBatches] = useState<ProductBatch[]>([]);
+  const [selectedBatchId, setSelectedBatchId] = useState("");
+  const [batchesLoading, setBatchesLoading] = useState(false);
+  const [batchesError, setBatchesError] = useState<string | null>(null);
   const [inventory, setInventory] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -29,8 +34,10 @@ export default function SalesPage() {
   const [searchingCustomer, setSearchingCustomer] = useState(false);
 
   // Payment State
-  const [paymentMode, setPaymentMode] = useState<"CASH" | "ONLINE">("CASH");
-  const [paidAmount, setPaidAmount] = useState<string>("");
+  const [cashPaid, setCashPaid] = useState("0");
+  const [onlinePaid, setOnlinePaid] = useState("");
+  const [onlinePaidEdited, setOnlinePaidEdited] = useState(false);
+  const [saleDate, setSaleDate] = useState(todayStr);
 
   // New Customer Dialog
   const [newCustName, setNewCustName] = useState("");
@@ -43,6 +50,30 @@ export default function SalesPage() {
   const [submitting, setSubmitting] = useState(false);
 
   const { items, addItem, removeItem, updateItem, clearCart } = useCartStore();
+  const selectedProductId = selectedProduct?.id;
+
+  useEffect(() => {
+    let active = true;
+    if (!selectedProductId) return;
+
+    const fetchBatches = async () => {
+      try {
+        const response = await api.get<ProductBatch[]>(`/inventory/products/${selectedProductId}/batches`);
+        if (active) setProductBatches(response.data);
+      } catch {
+        if (active) {
+          setProductBatches([]);
+          setBatchesError("Could not load stock batches for this product.");
+        }
+      } finally {
+        if (active) setBatchesLoading(false);
+      }
+    };
+    void fetchBatches();
+    return () => {
+      active = false;
+    };
+  }, [selectedProductId]);
 
   useEffect(() => {
     const fetchInventory = async () => {
@@ -107,17 +138,59 @@ export default function SalesPage() {
     setCustomerPhone("");
   };
 
+  const updatePaymentAmount = (field: "CASH" | "ONLINE", value: string) => {
+    const totalAmount = items.reduce((sum, item) => sum + item.price * item.qty, 0);
+    const enteredAmount = parseFloat(value) || 0;
+    if (field === "CASH") {
+      const onlineAmount = onlinePaid === "" && !onlinePaidEdited
+        ? totalAmount
+        : parseFloat(onlinePaid) || 0;
+      if (enteredAmount + onlineAmount > totalAmount) {
+        setOnlinePaid(Math.max(0, totalAmount - enteredAmount).toString());
+      }
+      setCashPaid(value);
+    } else {
+      const cashAmount = parseFloat(cashPaid) || 0;
+      if (enteredAmount + cashAmount > totalAmount) {
+        setCashPaid(Math.max(0, totalAmount - enteredAmount).toString());
+      }
+      setOnlinePaid(value);
+      setOnlinePaidEdited(true);
+    }
+  };
+
+  const handleProductSelect = (product: Product | null) => {
+    setSelectedProduct(product);
+    setProductBatches([]);
+    setSelectedBatchId("");
+    setBatchesError(null);
+    setBatchesLoading(Boolean(product));
+  };
+
   const handleAdd = () => {
-    if (!selectedProduct) return;
+    const selectedBatch = productBatches.find((batch) => String(batch.id) === selectedBatchId);
+    if (!selectedProduct || !selectedBatch) return;
+    const reservedQuantity = items.reduce(
+      (sum, item) => item.batch_id === selectedBatch.id ? sum + item.qty : sum,
+      0
+    );
+    if (reservedQuantity >= selectedBatch.quantity_remaining) {
+      alert("There is no remaining quantity in this batch for the current sale.");
+      return;
+    }
     addItem({
-      id: selectedProduct.id,
+      id: `${selectedProduct.id}-${selectedBatch.id}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      product_id: selectedProduct.id,
+      batch_id: selectedBatch.id,
+      batch_received_at: selectedBatch.received_at,
+      batch_quantity: selectedBatch.quantity_remaining - reservedQuantity,
       name: `${selectedProduct.brand} ${selectedProduct.model_name}`,
-      price: selectedProduct.min_selling_price || selectedProduct.cost_price, // Start with a safe price
+      price: selectedProduct.min_selling_price || selectedBatch.unit_cost,
       qty: 1,
-      cost_price: selectedProduct.cost_price,
+      cost_price: selectedBatch.unit_cost,
       min_selling_price: selectedProduct.min_selling_price || 0,
     });
-    setSelectedProduct(null);
+    handleProductSelect(null);
     setOpen(false);
   };
 
@@ -134,19 +207,41 @@ export default function SalesPage() {
     }
 
     const totalAmount = items.reduce((acc, i) => acc + i.price * i.qty, 0);
-    const paid = paidAmount ? parseFloat(paidAmount) : totalAmount;
+    const enteredCash = parseFloat(cashPaid) || 0;
+    const enteredOnline = onlinePaid === "" && !onlinePaidEdited
+      ? totalAmount
+      : parseFloat(onlinePaid) || 0;
+    const cashVal = enteredCash;
+    const onlineVal = enteredOnline;
+    const paid = cashVal + onlineVal;
 
+    if (cashVal < 0 || onlineVal < 0) {
+      return alert("Cash and Online amounts cannot be negative!");
+    }
+    if (paid > totalAmount + 0.01) {
+      return alert("Cash and Online amounts cannot exceed the sale total!");
+    }
+    if (paid === 0 && !customer) {
+      return alert("Enter Cash or Online paid amount for walk-in sale!");
+    }
+
+    const paymentMode =
+      cashVal > 0 && onlineVal > 0 ? "MIXED" : onlineVal > 0 ? "ONLINE" : "CASH";
     const salePayload = {
       stakeholder_id: customer ? customer.id : null, // Null for Retail Walk-in
       items: items.map(item => ({
-        product_id: item.id,
+        product_id: item.product_id,
         quantity: item.qty,
         unit_price: item.price,
         cost_price_at_sale: item.cost_price,
+        batch_id: item.batch_id,
       })),
       total_amount: totalAmount,
       paid_amount: paid,
+      cash_paid: cashVal,
+      online_paid: onlineVal,
       payment_mode: paymentMode,
+      created_at: `${saleDate}T00:00:00`,
     };
 
     try {
@@ -156,7 +251,16 @@ export default function SalesPage() {
       clearCart();
       setCustomer(null);
       setCustomerPhone("");
-      setPaidAmount("");
+      setCashPaid("0");
+      setOnlinePaid("");
+      setOnlinePaidEdited(false);
+      setSaleDate(todayStr);
+      try {
+        const inventoryResponse = await api.get<Product[]>("/inventory/low-stock?threshold=10000");
+        setInventory(inventoryResponse.data);
+      } catch (refreshError) {
+        console.error("Sale recorded, but inventory could not be refreshed:", refreshError);
+      }
     } catch (err: any) {
       alert(err.response?.data?.detail || "Transaction Failed");
     } finally {
@@ -165,6 +269,14 @@ export default function SalesPage() {
   };
 
   const total = items.reduce((acc, item) => acc + item.price * item.qty, 0);
+  const enteredCash = parseFloat(cashPaid) || 0;
+  const enteredOnline = onlinePaid === "" && !onlinePaidEdited
+    ? total
+    : parseFloat(onlinePaid) || 0;
+  const effectiveCash = enteredCash;
+  const effectiveOnline = enteredOnline;
+  const effectivePaid = effectiveCash + effectiveOnline;
+  const dueAmount = Math.max(0, total - effectivePaid);
 
   return (
     <div className="max-w-6xl mx-auto space-y-6 p-4 text-left">
@@ -253,7 +365,7 @@ export default function SalesPage() {
 
         {/* PRODUCT SEARCH */}
         <div className="md:col-span-2 flex items-center gap-3 p-4 bg-card border-2 rounded-xl">
-          <div className="flex-1">
+          <div className="flex-1 space-y-2">
             <Popover open={open} onOpenChange={setOpen}>
               <PopoverTrigger asChild>
                 <Button variant="outline" className="w-full justify-between h-12 text-lg border-2">
@@ -268,7 +380,7 @@ export default function SalesPage() {
                     <CommandEmpty>No product found.</CommandEmpty>
                     <CommandGroup>
                       {inventory.map((product) => (
-                        <CommandItem key={product.id} value={`${product.brand} ${product.model_name} ${product.model_no}`} onSelect={() => { setSelectedProduct(product); setOpen(false); }}>
+                        <CommandItem key={product.id} value={`${product.brand} ${product.model_name} ${product.model_no}`} onSelect={() => { handleProductSelect(product); setOpen(false); }}>
                           <div className="flex justify-between w-full items-center">
                             <div>
                               <span className="font-bold text-primary">{product.brand}</span>
@@ -283,8 +395,39 @@ export default function SalesPage() {
                 </Command>
               </PopoverContent>
             </Popover>
+            {selectedProduct ? (
+              <div className="space-y-1">
+                <label htmlFor="sale-batch" className="text-[10px] font-black uppercase text-muted-foreground">
+                  Select stock batch
+                </label>
+                <select
+                  id="sale-batch"
+                  value={selectedBatchId}
+                  onChange={(event) => setSelectedBatchId(event.target.value)}
+                  disabled={batchesLoading || productBatches.length === 0}
+                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                >
+                  <option value="">
+                    {batchesLoading ? "Loading batches..." : productBatches.length ? "Choose a cost batch" : "No available batches"}
+                  </option>
+                  {productBatches.map((batch) => {
+                    const reserved = items.reduce(
+                      (sum, item) => item.batch_id === batch.id ? sum + item.qty : sum,
+                      0
+                    );
+                    const available = batch.quantity_remaining - reserved;
+                    return (
+                      <option key={batch.id} value={batch.id} disabled={available <= 0}>
+                        Received {new Date(batch.received_at).toLocaleDateString()} · Cost ₹{batch.unit_cost.toLocaleString()} · {available} available
+                      </option>
+                    );
+                  })}
+                </select>
+                {batchesError ? <p className="text-xs text-destructive">{batchesError}</p> : null}
+              </div>
+            ) : null}
           </div>
-          <Button onClick={handleAdd} disabled={!selectedProduct} className="h-12 px-8 font-bold">
+          <Button onClick={handleAdd} disabled={!selectedProduct || !selectedBatchId || batchesLoading} className="h-12 px-8 font-bold">
             <Plus className="mr-2 h-5 w-5" /> ADD
           </Button>
         </div>
@@ -308,7 +451,7 @@ export default function SalesPage() {
                 <TableCell>
                   <div className="font-bold">{item.name}</div>
                   <div className="text-[10px] text-muted-foreground font-mono">
-                    Cost: ₹{item.cost_price} | Min: ₹{item.min_selling_price}
+                    Batch received {new Date(item.batch_received_at).toLocaleDateString()} | Cost: ₹{item.cost_price} | Min: ₹{item.min_selling_price}
                   </div>
                   {item.price < item.min_selling_price && (
                     <Badge variant="destructive" className="mt-1 text-[9px]">WARNING: LOSS</Badge>
@@ -330,6 +473,7 @@ export default function SalesPage() {
                     className="w-20 h-8 font-bold text-center mx-auto"
                     value={item.qty}
                     min={1}
+                    max={item.batch_quantity}
                     onChange={(e) => updateItem(item.id, { qty: parseInt(e.target.value) || 1 })}
                   />
                 </TableCell>
@@ -354,42 +498,64 @@ export default function SalesPage() {
       {/* CHECKOUT */}
       <div className="p-8 border-4 border-primary/10 rounded-2xl bg-card space-y-6">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          {/* Payment Mode */}
-          <div className="space-y-2">
-            <label className="text-[10px] font-black uppercase text-muted-foreground">Payment Mode</label>
-            <div className="flex gap-2">
-              <Button
-                variant={paymentMode === "CASH" ? "default" : "outline"}
-                className="flex-1 font-bold"
-                onClick={() => setPaymentMode("CASH")}
-              >CASH</Button>
-              <Button
-                variant={paymentMode === "ONLINE" ? "default" : "outline"}
-                className="flex-1 font-bold"
-                onClick={() => setPaymentMode("ONLINE")}
-              >ONLINE</Button>
+          <div className="space-y-3">
+            <div className="flex items-center gap-3">
+              <label htmlFor="cash-paid" className="w-16 text-[10px] font-black uppercase text-muted-foreground">Cash (₹)</label>
+              <Input
+                id="cash-paid"
+                type="number"
+                min="0"
+                step="any"
+                className="h-11 text-base font-bold font-mono"
+                value={cashPaid}
+                onChange={(e) => {
+                  updatePaymentAmount("CASH", e.target.value);
+                }}
+                placeholder="0"
+              />
             </div>
+            <div className="flex items-center gap-3">
+              <label htmlFor="online-paid" className="w-16 text-[10px] font-black uppercase text-muted-foreground">Online (₹)</label>
+              <Input
+                id="online-paid"
+                type="number"
+                min="0"
+                max={total}
+                step="any"
+                className="h-11 text-base font-bold font-mono"
+                value={onlinePaid === "" && !onlinePaidEdited ? total : onlinePaid}
+                onChange={(e) => {
+                  updatePaymentAmount("ONLINE", e.target.value);
+                }}
+                placeholder="0"
+              />
+            </div>
+            <p className="text-[11px] font-mono font-bold text-muted-foreground">
+              Total Paid: ₹{effectivePaid.toLocaleString()}
+            </p>
           </div>
-          {/* Paid Amount */}
-          <div className="space-y-2">
-            <label className="text-[10px] font-black uppercase text-muted-foreground">Paid Amount</label>
-            <Input
-              type="number"
-              className="h-12 text-lg font-bold"
-              value={paidAmount}
-              onChange={(e) => setPaidAmount(e.target.value)}
-              placeholder={`${total} (full)`}
-            />
-          </div>
+
           {/* Grand Total */}
           <div className="space-y-2">
             <label className="text-[10px] font-black uppercase text-muted-foreground">Grand Total</label>
             <p className="text-4xl font-black text-primary font-mono tracking-tighter">₹{total.toLocaleString()}</p>
-            {paidAmount && parseFloat(paidAmount) < total && (
+            {dueAmount > 0 && (
               <Badge variant="destructive" className="text-[10px] font-bold">
-                DUE: ₹{(total - parseFloat(paidAmount)).toLocaleString()}
+                DUE: ₹{dueAmount.toLocaleString()}
               </Badge>
             )}
+          </div>
+          <div className="space-y-2">
+            <label htmlFor="sale-date" className="text-[10px] font-black uppercase text-muted-foreground flex items-center gap-1.5">
+              <Calendar className="h-3 w-3 text-primary" /> Sale Date (Defaults to Today)
+            </label>
+            <Input
+              id="sale-date"
+              type="date"
+              value={saleDate}
+              onChange={(e) => setSaleDate(e.target.value)}
+              className="h-10 font-bold font-mono text-sm"
+            />
           </div>
         </div>
         <Button

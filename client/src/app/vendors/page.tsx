@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { Search, UserPlus, Loader2, Eye, AlertTriangle } from "lucide-react";
+import { Search, UserPlus, Loader2, Eye, AlertTriangle, IndianRupee, Edit3, Trash2, History } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Label } from "../../components/ui/label";
@@ -11,12 +11,23 @@ import { Card, CardContent } from "../../components/ui/card";
 import { Badge } from "../../components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogDescription } from "../../components/ui/dialog";
+import RepayDebtDialog from "../../components/RepayDebtDialog";
 import api from "../../lib/api";
-import type { Stakeholder } from "../../lib/types";
+import type { DebtRepayment, Stakeholder } from "../../lib/types";
+
+interface RepaymentSummary {
+  count: number;
+  total_repaid: number;
+  total_vendor_repaid: number;
+  total_cash: number;
+  total_online: number;
+}
 
 export default function VendorsPage() {
   const [vendors, setVendors] = useState<Stakeholder[]>([]);
   const [creditors, setCreditors] = useState<Stakeholder[]>([]);
+  const [repayments, setRepayments] = useState<DebtRepayment[]>([]);
+  const [repaymentSummary, setRepaymentSummary] = useState<RepaymentSummary | null>(null);
   const [loading, setLoading] = useState(true);
 
   // Search
@@ -30,15 +41,27 @@ export default function VendorsPage() {
   const [newPhone, setNewPhone] = useState("");
   const [creating, setCreating] = useState(false);
 
+  // Repayment Dialog
+  const [repayOpen, setRepayOpen] = useState(false);
+  const [repayTarget, setRepayTarget] = useState<Stakeholder | null>(null);
+  const [editingRepayment, setEditingRepayment] = useState<DebtRepayment | null>(null);
+
   const fetchData = async () => {
     try {
       setLoading(true);
-      const [allRes, credRes] = await Promise.all([
+      const [allRes, credRes, repRes] = await Promise.all([
         api.get("/vendors/"),
-        api.get("/vendors/creditors")
+        api.get("/vendors/creditors"),
+        api.get("/repayments/?stakeholder_type=VENDOR"),
       ]);
       setVendors(allRes.data);
       setCreditors(credRes.data);
+      setRepayments(repRes.data.repayments || []);
+      setRepaymentSummary(repRes.data.summary || null);
+      if (searchResult) {
+        const updated = (allRes.data as Stakeholder[]).find((v) => v.id === searchResult.id);
+        if (updated) setSearchResult(updated);
+      }
     } catch (err) {
       console.error("Backend Error:", err);
     } finally {
@@ -47,6 +70,22 @@ export default function VendorsPage() {
   };
 
   useEffect(() => { fetchData(); }, []);
+
+  const openRepayDialog = (vendor: Stakeholder, rep?: DebtRepayment) => {
+    setRepayTarget(vendor);
+    setEditingRepayment(rep ?? null);
+    setRepayOpen(true);
+  };
+
+  const handleDeleteRepayment = async (repId: number) => {
+    if (!window.confirm("Delete this repayment record? The payable debt balance will be restored.")) return;
+    try {
+      await api.delete(`/repayments/${repId}`);
+      fetchData();
+    } catch (err: any) {
+      alert(err.response?.data?.detail || "Failed to delete repayment.");
+    }
+  };
 
   const handleSearch = async () => {
     if (!searchPhone) return;
@@ -76,10 +115,11 @@ export default function VendorsPage() {
       await api.post("/vendors/", {
         name: newName,
         phone_no: newPhone || null,
-        type: "VENDOR", // Forced by backend anyway
-        is_wholesale: false // Vendors are always B2B essentially, but not wholesale customer
+        type: "VENDOR",
+        is_wholesale: false,
       });
-      setNewName(""); setNewPhone("");
+      setNewName("");
+      setNewPhone("");
       setDialogOpen(false);
       fetchData();
     } catch (err: any) {
@@ -98,7 +138,7 @@ export default function VendorsPage() {
             <TableHead className="font-bold uppercase text-xs">Phone</TableHead>
             <TableHead className="font-bold uppercase text-xs text-center">Type</TableHead>
             <TableHead className="font-bold uppercase text-xs text-right">Balance</TableHead>
-            <TableHead></TableHead>
+            <TableHead className="text-right font-bold uppercase text-xs">Actions</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -109,7 +149,20 @@ export default function VendorsPage() {
           ) : (
             data.map((v) => (
               <TableRow key={v.id}>
-                <TableCell className="font-bold">{v.name}</TableCell>
+                <TableCell>
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold">{v.name}</span>
+                    <Button
+                      size="sm"
+                      disabled={v.balance >= 0}
+                      onClick={() => openRepayDialog(v)}
+                      title={v.balance < 0 ? "Repay vendor debt" : "No pending debt to repay"}
+                      className="h-7 px-2.5 text-[10px] font-black uppercase bg-emerald-600 hover:bg-emerald-500 text-white disabled:bg-muted disabled:text-muted-foreground"
+                    >
+                      <IndianRupee className="h-3 w-3" /> Repay Debt
+                    </Button>
+                  </div>
+                </TableCell>
                 <TableCell className="font-mono text-sm">{v.phone_no || "N/A"}</TableCell>
                 <TableCell className="text-center">
                   <Badge variant="secondary" className="font-bold text-[10px]">VENDOR</Badge>
@@ -120,11 +173,13 @@ export default function VendorsPage() {
                   {v.balance < 0 && <span className="text-[10px] ml-1">you owe</span>}
                 </TableCell>
                 <TableCell className="text-right">
-                  <Link href={`/vendors/${v.id}`}>
-                    <Button variant="ghost" size="sm" className="font-bold text-xs gap-1">
-                      <Eye className="h-3 w-3" /> DETAIL
-                    </Button>
-                  </Link>
+                  <div className="flex items-center justify-end gap-1.5">
+                    <Link href={`/vendors/${v.id}`}>
+                      <Button variant="ghost" size="sm" className="font-bold text-xs gap-1">
+                        <Eye className="h-3 w-3" /> DETAIL
+                      </Button>
+                    </Link>
+                  </div>
                 </TableCell>
               </TableRow>
             ))
@@ -139,7 +194,7 @@ export default function VendorsPage() {
       <div className="flex justify-between items-end">
         <div>
           <h1 className="text-4xl font-black tracking-tight uppercase">Vendors</h1>
-          <p className="text-muted-foreground text-sm font-bold uppercase opacity-50">Suppliers</p>
+          <p className="text-muted-foreground text-sm font-bold uppercase opacity-50">Suppliers & Debt Repayments</p>
         </div>
         <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
           <DialogTrigger asChild>
@@ -181,13 +236,22 @@ export default function VendorsPage() {
               <p className="font-black text-lg">{searchResult.name}</p>
               <p className="text-xs font-mono text-muted-foreground">{searchResult.phone_no} • {searchResult.type}</p>
             </div>
-            <div className="flex items-center gap-4">
+            <div className="flex items-center gap-3">
               <div className="text-right">
                 <p className="text-[10px] font-bold uppercase text-muted-foreground">Balance</p>
                 <p className={`font-mono font-bold ${searchResult.balance > 0 ? "text-success" : searchResult.balance < 0 ? "text-danger" : ""}`}>
                   ₹{Math.abs(searchResult.balance).toLocaleString()}
                 </p>
               </div>
+              {searchResult.balance < 0 && (
+                <Button
+                  size="sm"
+                  onClick={() => openRepayDialog(searchResult)}
+                  className="font-bold bg-emerald-600 hover:bg-emerald-500 text-white gap-1"
+                >
+                  <IndianRupee className="h-3.5 w-3.5" /> Pay Debt
+                </Button>
+              )}
               <Link href={`/vendors/${searchResult.id}`}>
                 <Button size="sm" className="font-bold">View History</Button>
               </Link>
@@ -200,8 +264,14 @@ export default function VendorsPage() {
       <Tabs defaultValue="all">
         <TabsList className="font-bold">
           <TabsTrigger value="all" className="font-bold gap-1">All Vendors</TabsTrigger>
-          <TabsTrigger value="creditors" className="font-bold gap-1"><AlertTriangle className="h-3 w-3" /> Creditors</TabsTrigger>
+          <TabsTrigger value="creditors" className="font-bold gap-1">
+            <AlertTriangle className="h-3 w-3" /> Creditors ({creditors.length})
+          </TabsTrigger>
+          <TabsTrigger value="repayments" className="font-bold gap-1">
+            <History className="h-3 w-3" /> Repayments ({repayments.length})
+          </TabsTrigger>
         </TabsList>
+
         <TabsContent value="all" className="mt-4">
           {loading ? (
             <div className="flex items-center justify-center h-32"><Loader2 className="h-6 w-6 animate-spin" /></div>
@@ -209,6 +279,7 @@ export default function VendorsPage() {
             <EntityTable data={vendors} emptyMsg="No vendors found." />
           )}
         </TabsContent>
+
         <TabsContent value="creditors" className="mt-4">
           {loading ? (
             <div className="flex items-center justify-center h-32"><Loader2 className="h-6 w-6 animate-spin" /></div>
@@ -216,7 +287,130 @@ export default function VendorsPage() {
             <EntityTable data={creditors} emptyMsg="No creditors. All bills paid!" />
           )}
         </TabsContent>
+
+        <TabsContent value="repayments" className="mt-4 space-y-4">
+          {repaymentSummary && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <Card className="border-2">
+                <CardContent className="p-4">
+                  <p className="text-[10px] font-black uppercase text-muted-foreground">Total Vendor Debt Repaid</p>
+                  <p className="text-2xl font-black font-mono text-emerald-500 mt-1">
+                    ₹{repaymentSummary.total_vendor_repaid.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                  </p>
+                </CardContent>
+              </Card>
+              <Card className="border-2">
+                <CardContent className="p-4">
+                  <p className="text-[10px] font-black uppercase text-muted-foreground">Cash Paid</p>
+                  <p className="text-2xl font-black font-mono mt-1">
+                    ₹{repaymentSummary.total_cash.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                  </p>
+                </CardContent>
+              </Card>
+              <Card className="border-2">
+                <CardContent className="p-4">
+                  <p className="text-[10px] font-black uppercase text-muted-foreground">Online Paid</p>
+                  <p className="text-2xl font-black font-mono mt-1">
+                    ₹{repaymentSummary.total_online.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                  </p>
+                </CardContent>
+              </Card>
+            </div>
+          )}
+
+          <div className="rounded-xl border-2 bg-card overflow-hidden">
+            <Table>
+              <TableHeader className="bg-muted/50">
+                <TableRow>
+                  <TableHead className="font-bold uppercase text-xs">Date</TableHead>
+                  <TableHead className="font-bold uppercase text-xs">Vendor</TableHead>
+                  <TableHead className="font-bold uppercase text-xs">Mode</TableHead>
+                  <TableHead className="font-bold uppercase text-xs text-right">Repaid</TableHead>
+                  <TableHead className="font-bold uppercase text-xs text-right">Debt Left</TableHead>
+                  <TableHead className="font-bold uppercase text-xs">Note</TableHead>
+                  <TableHead className="text-right font-bold uppercase text-xs">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {repayments.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={7} className="h-32 text-center text-muted-foreground italic">
+                      No vendor debt repayments recorded yet.
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  repayments.map((rep) => {
+                    const vend = vendors.find((v) => v.id === rep.stakeholder_id);
+                    return (
+                      <TableRow key={rep.id}>
+                        <TableCell className="text-xs font-mono">
+                          {new Date(rep.created_at).toLocaleDateString("en-IN")}
+                        </TableCell>
+                        <TableCell className="font-bold">
+                          <Link href={`/vendors/${rep.stakeholder_id}`} className="hover:underline text-primary">
+                            {rep.stakeholder_name || `Vendor #${rep.stakeholder_id}`}
+                          </Link>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="outline" className="text-[9px] font-bold">
+                            {rep.payment_mode}
+                          </Badge>
+                          {rep.payment_mode === "MIXED" && (
+                            <p className="text-[9px] font-mono text-muted-foreground mt-0.5">
+                              C: ₹{rep.cash_amount} | O: ₹{rep.online_amount}
+                            </p>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-right font-mono font-black text-emerald-500">
+                          ₹{rep.amount.toLocaleString("en-IN")}
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-xs text-muted-foreground">
+                          ₹{rep.balance_before.toLocaleString()} → ₹{rep.balance_after.toLocaleString()}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground max-w-[160px] truncate">
+                          {rep.note || "—"}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="flex items-center justify-end gap-1">
+                            {vend && (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7"
+                                onClick={() => openRepayDialog(vend, rep)}
+                                title="Edit repayment"
+                              >
+                                <Edit3 className="h-3.5 w-3.5 text-amber-400" />
+                              </Button>
+                            )}
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7"
+                              onClick={() => handleDeleteRepayment(rep.id)}
+                              title="Delete repayment"
+                            >
+                              <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })
+                )}
+              </TableBody>
+            </Table>
+          </div>
+        </TabsContent>
       </Tabs>
+
+      <RepayDebtDialog
+        open={repayOpen}
+        onOpenChange={setRepayOpen}
+        stakeholder={repayTarget}
+        editingRepayment={editingRepayment}
+        onSuccess={fetchData}
+      />
     </div>
   );
 }

@@ -42,6 +42,8 @@ def _transaction_payload(transaction: models.Transaction):
         "type": transaction.type,
         "total_amount": transaction.total_amount,
         "paid_amount": transaction.paid_amount,
+        "cash_paid": transaction.cash_paid or 0.0,
+        "online_paid": transaction.online_paid or 0.0,
         "payment_mode": transaction.payment_mode,
         "cash_flow_direction": transaction.cash_flow_direction,
         "created_at": transaction.created_at.isoformat() if transaction.created_at else None,

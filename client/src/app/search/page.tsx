@@ -131,7 +131,7 @@ export default function SearchPage() {
       total_amount: bill.total_amount,
       paid_amount: bill.total_amount,
       payment_mode: "N/A",
-      description: `Purchase bill ${bill.bill_no}`,
+      description: `Purchase bill ${bill.bill_no || `#${bill.id}`}`,
       file_path: bill.file_path,
       items: bill.items.map((item) => ({
         product_id: item.product_id,
@@ -274,12 +274,13 @@ export default function SearchPage() {
                             key={`sug-b-${b.id}`}
                             className="flex items-center justify-between rounded-lg p-2 text-xs hover:bg-zinc-800/60 cursor-pointer transition"
                             onClick={() => {
-                              setQuery(b.bill_no);
-                              handleSearch(b.bill_no);
+                              const searchTerm = b.bill_no || b.vendor_name || "";
+                              setQuery(searchTerm);
+                              if (searchTerm) handleSearch(searchTerm);
                             }}
                           >
                             <div>
-                              <p className="font-bold text-zinc-100">Bill #{b.bill_no}</p>
+                              <p className="font-bold text-zinc-100">Bill #{b.bill_no || b.id}</p>
                               <p className="text-[10px] text-zinc-400">Vendor: {b.vendor_name || "Unknown"}</p>
                             </div>
                             <div className="text-right">
@@ -508,7 +509,7 @@ export default function SearchPage() {
                       {/* Top Metadata Header Row */}
                       <div className="flex flex-col gap-4 border-b border-zinc-800/50 pb-3 md:flex-row md:items-start md:justify-between">
                         <div>
-                          <h3 className="font-black text-lg tracking-tight uppercase text-white">Bill {bill.bill_no}</h3>
+                          <h3 className="font-black text-lg tracking-tight uppercase text-white">Bill {bill.bill_no || `#${bill.id}`}</h3>
                           <div className="mt-1 space-y-0.5 text-[11px] font-bold uppercase text-muted-foreground opacity-75">
                             <p>Vendor: <span className="text-white">{bill.vendor_name}</span></p>
                             <p>Total Amount: <span className="text-white font-mono">₹{bill.total_amount.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span></p>
