@@ -373,6 +373,70 @@ def update_transaction(
     return {"message": "Transaction updated successfully", "transaction_id": txn.id}
 
 
+@transactions_router.delete("/{transaction_id}")
+def delete_transaction(
+    transaction_id: int,
+    db: Session = Depends(database.get_db),
+    current_user: models.User = Depends(auth.get_current_user)
+):
+    txn = db.query(models.Transaction).filter(models.Transaction.id == transaction_id).first()
+    if not txn:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+
+    # 1. Reverse stock for all items in this transaction
+    items = db.query(models.TransactionItem).filter(models.TransactionItem.transaction_id == transaction_id).all()
+    for item in items:
+        product = db.query(models.Product).filter(models.Product.id == item.product_id).first()
+        if product:
+            if txn.type == "SALE":
+                product.current_stock += item.quantity
+                db.add(models.StockLog(
+                    product_id=product.id,
+                    change_amount=item.quantity,
+                    reason=f"DELETED SALE #{txn.id} by {current_user.username}",
+                ))
+            elif txn.type == "PURCHASE":
+                product.current_stock = max(0, product.current_stock - item.quantity)
+                db.add(models.StockLog(
+                    product_id=product.id,
+                    change_amount=-item.quantity,
+                    reason=f"DELETED PURCHASE #{txn.id} by {current_user.username}",
+                ))
+        db.delete(item)
+
+    # 2. Reverse stakeholder balance
+    debt = (txn.total_amount or 0.0) - (txn.paid_amount or 0.0)
+    if debt != 0 and txn.stakeholder:
+        if txn.type == "SALE":
+            txn.stakeholder.balance = round(txn.stakeholder.balance - debt, 2)
+        elif txn.type == "PURCHASE":
+            txn.stakeholder.balance = round(txn.stakeholder.balance + debt, 2)
+
+    # 3. Reverse system cash/bank balances
+    cash_val, online_val = _extract_txn_split(txn)
+    if cash_val != 0 or online_val != 0:
+        balance = db.query(models.SystemBalance).first()
+        if balance:
+            multiplier = 1 if txn.type == "SALE" else -1
+            balance.cash_balance -= cash_val * multiplier
+            balance.bank_balance -= online_val * multiplier
+
+    # 4. Remove linked PurchaseBill record if present
+    db.query(models.PurchaseBill).filter(models.PurchaseBill.transaction_id == transaction_id).delete()
+
+    # 5. Delete transaction
+    db.delete(txn)
+    db.commit()
+
+    try:
+        from routers.finances import refresh_stock_value_cache
+        refresh_stock_value_cache(db)
+    except Exception as e:
+        print(f"Failed to refresh stock cache: {e}")
+
+    return {"message": "Transaction deleted and stock/balances reversed", "transaction_id": transaction_id}
+
+
 def _reverse_transaction_balances(db: Session, txn: models.Transaction):
     balance = db.query(models.SystemBalance).first()
     if txn.type == "EXCHANGE":

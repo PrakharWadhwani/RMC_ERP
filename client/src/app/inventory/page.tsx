@@ -40,6 +40,7 @@ import { cn } from "../../lib/utils";
 import api, { resolveAssetUrl } from "../../lib/api";
 import type { Product, Category } from "../../lib/types";
 import ProductCatalogueOverlay from "../../components/ProductCatalogueOverlay";
+import ConfirmDeleteDialog from "../../components/ConfirmDeleteDialog";
 
 function InventoryContent() {
   const [products, setProducts] = useState<Product[]>([]);
@@ -94,6 +95,14 @@ function InventoryContent() {
   const [catName, setCatName] = useState("");
   const [catParentId, setCatParentId] = useState("");
   const [addingCategory, setAddingCategory] = useState(false);
+
+  // Delete Confirmation State
+  const [deleteTarget, setDeleteTarget] = useState<{
+    kind: "product" | "category";
+    id: number;
+    label: string;
+  } | null>(null);
+  const [deletingTarget, setDeletingTarget] = useState(false);
 
   // Fetch all categories tree
   const fetchCategories = async () => {
@@ -278,13 +287,36 @@ function InventoryContent() {
     }
   };
 
-  const handleDeleteProduct = async (id: number) => {
+  const handleDeleteProduct = (p: Product) => {
+    const label = `${p.brand ? p.brand + " " : ""}${p.model_name || p.model_no || `Product #${p.id}`}`;
+    setDeleteTarget({ kind: "product", id: p.id, label });
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
     try {
-      await api.delete(`/inventory/products/${id}`);
-      setSelectedProductIds((selected) => selected.filter((selectedId) => selectedId !== id));
-      fetchProducts();
+      setDeletingTarget(true);
+      if (deleteTarget.kind === "product") {
+        await api.delete(`/inventory/products/${deleteTarget.id}`);
+        setSelectedProductIds((selected) => selected.filter((selectedId) => selectedId !== deleteTarget.id));
+        setDeleteTarget(null);
+        await fetchCategories();
+        fetchProducts();
+      } else {
+        const response = await api.delete(`/inventory/categories/${deleteTarget.id}`);
+        setDeleteTarget(null);
+        await fetchCategories();
+        const deletedIds: number[] = response.data.deleted_category_ids || [deleteTarget.id];
+        if (categoryPath.some((category) => deletedIds.includes(category.id))) {
+          handleGoToRoot();
+        } else {
+          fetchProducts();
+        }
+      }
     } catch (err: any) {
-      alert(err.response?.data?.detail || "Failed to delete product.");
+      alert(err.response?.data?.detail || `Failed to delete ${deleteTarget.kind}.`);
+    } finally {
+      setDeletingTarget(false);
     }
   };
 
@@ -308,19 +340,8 @@ function InventoryContent() {
     }
   };
 
-  const handleDeleteCategory = async (id: number) => {
-    try {
-      const response = await api.delete(`/inventory/categories/${id}`);
-      await fetchCategories();
-      const deletedIds: number[] = response.data.deleted_category_ids || [id];
-      if (categoryPath.some((category) => deletedIds.includes(category.id))) {
-        handleGoToRoot();
-      } else {
-        fetchProducts();
-      }
-    } catch (err: any) {
-      alert(err.response?.data?.detail || "Failed to delete category.");
-    }
+  const handleDeleteCategory = (cat: Category) => {
+    setDeleteTarget({ kind: "category", id: cat.id, label: `Category: ${cat.name}` });
   };
 
   const handleMoveSelectedProducts = async () => {
@@ -522,7 +543,7 @@ function InventoryContent() {
                         type="button"
                         variant="ghost"
                         size="icon"
-                        onClick={() => handleDeleteCategory(cat.id)}
+                        onClick={() => handleDeleteCategory(cat)}
                         title={`Delete ${cat.name}`}
                         aria-label={`Delete category ${cat.name}`}
                         className="h-9 w-9 text-destructive hover:bg-destructive/10"
@@ -750,7 +771,7 @@ function InventoryContent() {
                           </DropdownMenuItem>
                           <DropdownMenuSeparator />
                           <DropdownMenuItem
-                            onClick={() => handleDeleteProduct(p.id)}
+                            onClick={() => handleDeleteProduct(p)}
                             className="font-bold text-xs text-destructive focus:bg-destructive/10"
                           >
                             <Trash2 className="mr-2 h-3 w-3" /> Delete
@@ -977,6 +998,22 @@ function InventoryContent() {
       <ProductCatalogueOverlay
         productId={selectedProductId}
         onClose={() => setSelectedProductId(null)}
+      />
+
+      <ConfirmDeleteDialog
+        open={!!deleteTarget}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+        title={deleteTarget?.kind === "category" ? "Delete Category" : "Delete Stock Item"}
+        itemName={deleteTarget?.label || "this item"}
+        description={
+          deleteTarget?.kind === "category"
+            ? "This category will be permanently removed."
+            : "This stock item will be permanently removed from your catalogue."
+        }
+        loading={deletingTarget}
+        onConfirm={confirmDelete}
       />
     </div>
   );

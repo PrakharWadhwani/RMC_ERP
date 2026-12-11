@@ -9,6 +9,7 @@ import { Badge } from "../../../components/ui/badge";
 import { Separator } from "../../../components/ui/separator";
 import BillOverlay from "../../../components/BillOverlay";
 import RepayDebtDialog from "../../../components/RepayDebtDialog";
+import ConfirmDeleteDialog from "../../../components/ConfirmDeleteDialog";
 import { useLaserFocus } from "../../../hooks/useLaserFocus";
 import api from "../../../lib/api";
 import type { BillOverlayData, DebtRepayment, SearchPurchaseBill, SearchTransaction } from "../../../lib/types";
@@ -29,6 +30,8 @@ export default function StakeholderDetailPage({
 
   const [repayOpen, setRepayOpen] = useState(false);
   const [editingRepayment, setEditingRepayment] = useState<DebtRepayment | null>(null);
+  const [deleteRepaymentTarget, setDeleteRepaymentTarget] = useState<DebtRepayment | null>(null);
+  const [deletingRepayment, setDeletingRepayment] = useState(false);
 
   const openTransactionOverlay = (tx: SearchTransaction) => {
     setSelectedTransactionId(tx.id);
@@ -76,12 +79,17 @@ export default function StakeholderDetailPage({
     });
   };
 
-  const handleDeleteRepayment = async (repId: number) => {
+  const handleConfirmDeleteRepayment = async () => {
+    if (!deleteRepaymentTarget) return;
     try {
-      await api.delete(`/repayments/${repId}`);
+      setDeletingRepayment(true);
+      await api.delete(`/repayments/${deleteRepaymentTarget.id}`);
+      setDeleteRepaymentTarget(null);
       refetch();
     } catch (err: any) {
       alert(err.response?.data?.detail || "Failed to delete repayment.");
+    } finally {
+      setDeletingRepayment(false);
     }
   };
 
@@ -271,7 +279,7 @@ export default function StakeholderDetailPage({
                           variant="ghost"
                           size="icon"
                           className="h-8 w-8"
-                          onClick={() => handleDeleteRepayment(rep.id)}
+                          onClick={() => setDeleteRepaymentTarget(rep)}
                           title="Delete repayment"
                         >
                           <Trash2 className="h-3.5 w-3.5 text-destructive" />
@@ -419,6 +427,22 @@ export default function StakeholderDetailPage({
         stakeholder={profile}
         editingRepayment={editingRepayment}
         onSuccess={refetch}
+      />
+
+      <ConfirmDeleteDialog
+        open={!!deleteRepaymentTarget}
+        onOpenChange={(open) => {
+          if (!open) setDeleteRepaymentTarget(null);
+        }}
+        title="Delete Vendor Repayment"
+        itemName={
+          deleteRepaymentTarget
+            ? `Repayment #${deleteRepaymentTarget.id} (₹${deleteRepaymentTarget.amount.toLocaleString("en-IN")})`
+            : "this repayment"
+        }
+        description="The vendor's payable debt balance and your cash/bank balances will be restored."
+        loading={deletingRepayment}
+        onConfirm={handleConfirmDeleteRepayment}
       />
     </div>
   );

@@ -13,6 +13,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/ta
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogDescription } from "../../components/ui/dialog";
 import { Switch } from "../../components/ui/switch";
 import RepayDebtDialog from "../../components/RepayDebtDialog";
+import ConfirmDeleteDialog from "../../components/ConfirmDeleteDialog";
 import api from "../../lib/api";
 import type { DebtRepayment, Stakeholder } from "../../lib/types";
 
@@ -47,6 +48,8 @@ export default function CustomersPage() {
   const [repayOpen, setRepayOpen] = useState(false);
   const [repayTarget, setRepayTarget] = useState<Stakeholder | null>(null);
   const [editingRepayment, setEditingRepayment] = useState<DebtRepayment | null>(null);
+  const [deleteRepaymentTarget, setDeleteRepaymentTarget] = useState<DebtRepayment | null>(null);
+  const [deletingRepayment, setDeletingRepayment] = useState(false);
 
   const fetchData = async () => {
     try {
@@ -79,12 +82,17 @@ export default function CustomersPage() {
     setRepayOpen(true);
   };
 
-  const handleDeleteRepayment = async (repId: number) => {
+  const handleConfirmDeleteRepayment = async () => {
+    if (!deleteRepaymentTarget) return;
     try {
-      await api.delete(`/repayments/${repId}`);
+      setDeletingRepayment(true);
+      await api.delete(`/repayments/${deleteRepaymentTarget.id}`);
+      setDeleteRepaymentTarget(null);
       fetchData();
     } catch (err: any) {
       alert(err.response?.data?.detail || "Failed to delete repayment.");
+    } finally {
+      setDeletingRepayment(false);
     }
   };
 
@@ -393,7 +401,7 @@ export default function CustomersPage() {
                               variant="ghost"
                               size="icon"
                               className="h-7 w-7"
-                              onClick={() => handleDeleteRepayment(rep.id)}
+                              onClick={() => setDeleteRepaymentTarget(rep)}
                               title="Delete repayment"
                             >
                               <Trash2 className="h-3.5 w-3.5 text-destructive" />
@@ -416,6 +424,22 @@ export default function CustomersPage() {
         stakeholder={repayTarget}
         editingRepayment={editingRepayment}
         onSuccess={fetchData}
+      />
+
+      <ConfirmDeleteDialog
+        open={!!deleteRepaymentTarget}
+        onOpenChange={(open) => {
+          if (!open) setDeleteRepaymentTarget(null);
+        }}
+        title="Delete Debt Repayment"
+        itemName={
+          deleteRepaymentTarget
+            ? `Repayment #${deleteRepaymentTarget.id} (₹${deleteRepaymentTarget.amount.toLocaleString("en-IN")} from ${deleteRepaymentTarget.stakeholder_name || "Customer"})`
+            : "this repayment"
+        }
+        description="The customer's pending debt balance and your cash/bank balances will be restored."
+        loading={deletingRepayment}
+        onConfirm={handleConfirmDeleteRepayment}
       />
     </div>
   );

@@ -14,6 +14,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import api, { resolveAssetUrl } from "../lib/api";
 import type { BillOverlayData, BillOverlayItem } from "../lib/types";
 import ProductCatalogueOverlay from "./ProductCatalogueOverlay";
+import ConfirmDeleteDialog from "./ConfirmDeleteDialog";
 
 interface BillOverlayProps {
   transactionId: number | null;
@@ -58,6 +59,7 @@ export default function BillOverlay({ transactionId, onClose, onDeleted, initial
   const [editBillNo, setEditBillNo] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
   const [deletingRecord, setDeletingRecord] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   const openEditModal = () => {
     if (!data) return;
@@ -157,6 +159,7 @@ export default function BillOverlay({ transactionId, onClose, onDeleted, initial
     try {
       setDeletingRecord(true);
       await api.delete(`/transactions/${transactionId}`);
+      setConfirmDeleteOpen(false);
       onDeleted?.();
       onClose();
     } catch (error: unknown) {
@@ -468,7 +471,7 @@ export default function BillOverlay({ transactionId, onClose, onDeleted, initial
                       type="button"
                       variant="outline"
                       size="sm"
-                      onClick={handleDeleteRecord}
+                      onClick={() => setConfirmDeleteOpen(true)}
                       disabled={deletingRecord || savingEdit}
                       className="h-9 px-3 text-xs font-black uppercase tracking-wider border-rose-500/50 bg-rose-500/10 text-rose-300 hover:bg-rose-500 hover:text-black gap-1.5"
                     >
@@ -1000,6 +1003,15 @@ export default function BillOverlay({ transactionId, onClose, onDeleted, initial
           </form>
         </DialogContent>
       </Dialog>
+      <ConfirmDeleteDialog
+        open={confirmDeleteOpen}
+        onOpenChange={setConfirmDeleteOpen}
+        title={`Delete ${data?.type || "Record"} #${transactionId}`}
+        itemName={`${data?.type || "Transaction"} #${transactionId} (${data?.stakeholder_name || "Stakeholder"} — ₹${Number(data?.total_amount || 0).toLocaleString("en-IN")})`}
+        description="This will remove the record and automatically reverse stock quantities, customer/vendor balance, and cash/bank balances."
+        loading={deletingRecord}
+        onConfirm={handleDeleteRecord}
+      />
     </>
   );
 }
