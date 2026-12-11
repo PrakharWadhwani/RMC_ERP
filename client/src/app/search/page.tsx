@@ -584,6 +584,7 @@ export default function SearchPage() {
       {/* Bill / Invoice Details Overlay */}
       <BillOverlay
         transactionId={selectedTransactionId}
+        onDeleted={() => handleSearch(query)}
         onClose={() => {
           setSelectedTransactionId(null);
           setSelectedBillData(null);

@@ -175,6 +175,29 @@ def add_expense(
     db.commit()
     return new_expense
 
+
+@router.delete("/expenses/{expense_id}")
+def delete_expense(
+    expense_id: int,
+    db: Session = Depends(database.get_db),
+    current_user: models.User = Depends(auth.get_current_user)
+):
+    expense = db.query(models.Expense).filter(models.Expense.id == expense_id).first()
+    if not expense:
+        raise HTTPException(status_code=404, detail="Expense not found.")
+
+    balance = db.query(models.SystemBalance).first()
+    if balance:
+        mode = (expense.payment_mode or "").upper()
+        if mode == "CASH":
+            balance.cash_balance += expense.amount
+        elif mode == "ONLINE":
+            balance.bank_balance += expense.amount
+
+    db.delete(expense)
+    db.commit()
+    return {"message": "Expense deleted and balance reversed."}
+
 @router.get("/daily-summary")
 def get_daily_profit(
     db: Session = Depends(database.get_db),
@@ -476,16 +499,46 @@ def _prune_stock_cache(db: Session):
                 db.delete(old_row)
 
 
+def _current_stock_snapshot(db: Session):
+    products = db.query(models.Product).options(joinedload(models.Product.batches)).all()
+    total_value = 0.0
+    total_units = 0
+    inconsistent_batch_counts = False
+
+    for product in products:
+        on_hand = max(int(product.current_stock or 0), 0)
+        total_units += on_hand
+        batches = [
+            batch for batch in product.batches
+            if batch.source != "LEGACY_SALE" and batch.quantity_remaining > 0
+        ]
+        batch_units = sum(batch.quantity_remaining for batch in batches)
+
+        if batch_units > on_hand:
+            total_value += on_hand * (product.cost_price or 0.0)
+            inconsistent_batch_counts = True
+            continue
+
+        total_value += sum(
+            batch.unit_cost * batch.quantity_remaining
+            for batch in batches
+        )
+        total_value += (on_hand - batch_units) * (product.cost_price or 0.0)
+
+    warning = None
+    if inconsistent_batch_counts:
+        warning = (
+            "Some batch quantities exceed recorded stock; those products are valued "
+            "using their current cost price."
+        )
+
+    return round(total_value, 2), total_units, warning
+
+
 def _compute_stock_metrics_for_period(period: str, period_key: str, db: Session):
     start_dt, end_dt = _parse_period_bounds(period, period_key)
 
-    # Current stock live
-    prod_stats = db.query(
-        func.sum(models.ProductBatch.unit_cost * models.ProductBatch.quantity_remaining),
-        func.sum(models.ProductBatch.quantity_remaining)
-    ).first()
-    curr_val = round(float(prod_stats[0] or 0.0), 2)
-    curr_units = int(prod_stats[1] or 0)
+    curr_val, curr_units, stock_valuation_warning = _current_stock_snapshot(db)
 
     # Sold in range
     sold_stats = (
@@ -539,6 +592,7 @@ def _compute_stock_metrics_for_period(period: str, period_key: str, db: Session)
     return {
         "current_stock_value": curr_val,
         "current_stock_units": curr_units,
+        "stock_valuation_warning": stock_valuation_warning,
         "stock_sold_value": sold_val,
         "units_sold": sold_units,
         "stock_bought_value": bought_val,
@@ -633,6 +687,7 @@ def get_stock_report(
             "date": target_key,
             "current_stock_value": metrics["current_stock_value"],
             "current_stock_units": metrics["current_stock_units"],
+            "stock_valuation_warning": metrics["stock_valuation_warning"],
             "stock_sold_value": metrics["stock_sold_value"],
             "stock_bought_value": metrics["stock_bought_value"],
             "units_sold": metrics["units_sold"],

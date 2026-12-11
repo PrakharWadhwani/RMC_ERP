@@ -19,11 +19,15 @@ class CategoryCreate(CategoryBase):
 class CategoryResponse(CategoryBase, ORMBase):
     id: int
 
+class BulkProductCategoryUpdate(BaseModel):
+    product_ids: List[int]
+    category_id: int
+
 class ProductBase(BaseModel):
     brand: Optional[str] = None
     model_name: Optional[str] = None
     model_no: Optional[str] = None
-    category_id: int
+    category_id: Optional[int] = None
     current_stock: int = 0
     cost_price: float = 0.0
     min_selling_price: float = 0.0 # Safety feature

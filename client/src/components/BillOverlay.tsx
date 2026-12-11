@@ -1,7 +1,8 @@
 "use client";
 
+import axios from "axios";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { DownloadCloud, X, ImageIcon, Loader2, Edit3, Check, Calendar } from "lucide-react";
+import { DownloadCloud, X, ImageIcon, Loader2, Edit3, Check, Calendar, Trash2 } from "lucide-react";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card, CardContent } from "./ui/card";
@@ -17,6 +18,7 @@ import ProductCatalogueOverlay from "./ProductCatalogueOverlay";
 interface BillOverlayProps {
   transactionId: number | null;
   onClose: () => void;
+  onDeleted?: () => void;
   initialData?: BillOverlayData | null;
 }
 
@@ -36,7 +38,7 @@ const normalizeStakeholderName = (input?: string | null) => {
   return cleaned || "Unknown Stakeholder";
 };
 
-export default function BillOverlay({ transactionId, onClose, initialData }: BillOverlayProps) {
+export default function BillOverlay({ transactionId, onClose, onDeleted, initialData }: BillOverlayProps) {
   const [data, setData] = useState<BillOverlayData | null>(initialData ?? null);
   const [loading, setLoading] = useState(!initialData);
   const [error, setError] = useState<string | null>(null);
@@ -55,6 +57,7 @@ export default function BillOverlay({ transactionId, onClose, initialData }: Bil
   const [editDate, setEditDate] = useState("");
   const [editBillNo, setEditBillNo] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
+  const [deletingRecord, setDeletingRecord] = useState(false);
 
   const openEditModal = () => {
     if (!data) return;
@@ -146,6 +149,23 @@ export default function BillOverlay({ transactionId, onClose, initialData }: Bil
       alert(err.response?.data?.detail || "Failed to update record.");
     } finally {
       setSavingEdit(false);
+    }
+  };
+
+  const handleDeleteRecord = async () => {
+    if (!transactionId || !data || !["SALE", "PURCHASE", "EXCHANGE"].includes(data.type)) return;
+    try {
+      setDeletingRecord(true);
+      await api.delete(`/transactions/${transactionId}`);
+      onDeleted?.();
+      onClose();
+    } catch (error: unknown) {
+      const detail = axios.isAxiosError<{ detail?: string }>(error)
+        ? error.response?.data?.detail
+        : undefined;
+      alert(detail || "Failed to delete record.");
+    } finally {
+      setDeletingRecord(false);
     }
   };
 
@@ -441,6 +461,19 @@ export default function BillOverlay({ transactionId, onClose, initialData }: Bil
                       className="h-9 px-3 text-xs font-black uppercase tracking-wider border-amber-500/50 bg-amber-500/10 text-amber-300 hover:bg-amber-500 hover:text-black gap-1.5 transition-all shadow-sm"
                     >
                       <Edit3 className="h-3.5 w-3.5 stroke-[2.5]" /> Edit Record
+                    </Button>
+                  ) : null}
+                  {data && ["SALE", "PURCHASE", "EXCHANGE"].includes(data.type) ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={handleDeleteRecord}
+                      disabled={deletingRecord || savingEdit}
+                      className="h-9 px-3 text-xs font-black uppercase tracking-wider border-rose-500/50 bg-rose-500/10 text-rose-300 hover:bg-rose-500 hover:text-black gap-1.5"
+                    >
+                      {deletingRecord ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                      Delete
                     </Button>
                   ) : null}
                   <Button

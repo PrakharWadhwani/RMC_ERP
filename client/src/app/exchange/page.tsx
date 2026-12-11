@@ -130,6 +130,7 @@ export default function ExchangePage() {
   const [history, setHistory] = useState<ExchangeBillDetails[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
+  const [dataRefreshKey, setDataRefreshKey] = useState(0);
   const [selectedBill, setSelectedBill] = useState<ExchangeBillDetails | null>(null);
 
   const selectedSale = sales.find((sale) => String(sale.id) === selectedSaleId);
@@ -204,7 +205,7 @@ export default function ExchangePage() {
     return () => {
       active = false;
     };
-  }, [saleDate]);
+  }, [saleDate, dataRefreshKey]);
 
   useEffect(() => {
     let active = true;
@@ -249,7 +250,7 @@ export default function ExchangePage() {
     return () => {
       active = false;
     };
-  }, [historyDate]);
+  }, [historyDate, dataRefreshKey]);
 
   const matchingSales = useMemo(() => {
     const query = saleSearch.trim().toLowerCase();
@@ -886,6 +887,7 @@ export default function ExchangePage() {
       <BillOverlay
         transactionId={selectedBill?.transaction_id ?? null}
         initialData={selectedBill ? toOverlayData(selectedBill) : null}
+        onDeleted={() => setDataRefreshKey((current) => current + 1)}
         onClose={() => setSelectedBill(null)}
       />
     </div>

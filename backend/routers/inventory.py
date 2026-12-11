@@ -86,14 +86,69 @@ def delete_category(
     cat = db.query(models.Category).filter(models.Category.id == category_id).first()
     if not cat:
         raise HTTPException(status_code=404, detail="Category not found")
-    
-    products = db.query(models.Product).filter(models.Product.category_id == category_id).first()
-    if products:
-        raise HTTPException(status_code=400, detail="Cannot delete category. Products exist inside it.")
-        
-    db.delete(cat)
+
+    categories = db.query(models.Category).all()
+    categories_by_id = {category.id: category for category in categories}
+    children_by_parent = {}
+    for category in categories:
+        children_by_parent.setdefault(category.parent_id, []).append(category.id)
+
+    category_ids = []
+    pending_ids = [category_id]
+    while pending_ids:
+        current_id = pending_ids.pop()
+        category_ids.append(current_id)
+        pending_ids.extend(children_by_parent.get(current_id, []))
+
+    target_category_id = cat.parent_id
+    products = db.query(models.Product).filter(
+        models.Product.category_id.in_(category_ids)
+    )
+    moved_product_count = products.count()
+    products.update(
+        {models.Product.category_id: cat.parent_id},
+        synchronize_session=False,
+    )
+
+    for remove_id in reversed(category_ids):
+        db.delete(categories_by_id[remove_id])
+
     db.commit()
-    return {"message": "Category deleted"}
+    return {
+        "message": "Category tree deleted",
+        "deleted_category_ids": category_ids,
+        "moved_product_count": moved_product_count,
+        "target_category_id": target_category_id,
+    }
+
+
+@router.put("/products/category/bulk")
+def bulk_update_product_category(
+    payload: schemas.BulkProductCategoryUpdate,
+    db: Session = Depends(database.get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    product_ids = list(dict.fromkeys(payload.product_ids))
+    if not product_ids:
+        raise HTTPException(status_code=400, detail="Select at least one product.")
+
+    category = db.query(models.Category).filter(
+        models.Category.id == payload.category_id
+    ).first()
+    if not category:
+        raise HTTPException(status_code=404, detail="Target category not found.")
+
+    products = db.query(models.Product).filter(
+        models.Product.id.in_(product_ids)
+    ).all()
+    if len(products) != len(product_ids):
+        raise HTTPException(status_code=404, detail="One or more selected products were not found.")
+
+    for product in products:
+        product.category_id = category.id
+
+    db.commit()
+    return {"updated_count": len(products), "category_id": category.id}
 
 # --- PRODUCT MANAGEMENT & DIRECT MOBILE IMAGE UPLOADS ---
 
@@ -302,6 +357,8 @@ def get_product_batches(
     product = db.query(models.Product).filter(models.Product.id == product_id).first()
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
+    ensure_inventory_batches(db, [product.id])
+    db.commit()
     batches = (
         db.query(models.ProductBatch)
         .filter(

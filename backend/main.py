@@ -9,7 +9,6 @@ load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 from database import engine, Base, SessionLocal, start_csv_sync_worker, stop_and_flush_csv_sync
 from db_sync import sync_csv_to_db
-from inventory_batches import ensure_inventory_batches
 # Correct imports for your separated structure
 from routers import inventory, sales, purchase, dashboard, customers, vendors, finances, salary, search, repayments, exchanges
 import auth
@@ -147,7 +146,6 @@ def startup_restore_from_csv():
     db = SessionLocal()
     try:
         sync_csv_to_db(db)
-        ensure_inventory_batches(db)
         db.commit()
         finances.refresh_stock_value_cache(db)
         print("[STARTUP] Stock value cache initialized")

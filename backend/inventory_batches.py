@@ -15,6 +15,7 @@ def _create_batch(
     received_at: datetime.datetime,
     source: str,
     purchase_transaction_id: Optional[int] = None,
+    remaining_quantity: Optional[int] = None,
 ) -> models.ProductBatch:
     batch = models.ProductBatch(
         product_id=product.id,
@@ -22,7 +23,7 @@ def _create_batch(
         received_at=received_at,
         unit_cost=unit_cost,
         quantity_received=quantity,
-        quantity_remaining=quantity,
+        quantity_remaining=quantity if remaining_quantity is None else remaining_quantity,
         source=source,
     )
     db.add(batch)
@@ -52,7 +53,8 @@ def ensure_inventory_batches(db: Session, product_ids: Optional[Sequence[int]] =
             sale_item.quantity,
             sale_item.cost_price_at_sale or 0.0,
             sale_date or datetime.datetime.utcnow(),
-            "LEGACY_SALE",
+            "LEGACY_SALE_RECONCILED",
+            remaining_quantity=0,
         )
         db.flush()
         db.add(models.SaleBatchAllocation(
@@ -60,6 +62,20 @@ def ensure_inventory_batches(db: Session, product_ids: Optional[Sequence[int]] =
             batch_id=legacy_batch.id,
             quantity=sale_item.quantity,
         ))
+
+    # Older startup backfills mistakenly left sold legacy quantities available.
+    # Reclassify them once, then reconcile the true on-hand quantity below.
+    legacy_batch_query = db.query(models.ProductBatch).filter(
+        models.ProductBatch.source == "LEGACY_SALE"
+    )
+    if product_ids is not None:
+        legacy_batch_query = legacy_batch_query.filter(
+            models.ProductBatch.product_id.in_(product_ids)
+        )
+    legacy_batches = legacy_batch_query.all()
+    for batch in legacy_batches:
+        batch.quantity_remaining = 0
+        batch.source = "LEGACY_SALE_RECONCILED"
 
     db.flush()
     products = db.query(models.Product)

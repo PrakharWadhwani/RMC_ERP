@@ -54,7 +54,6 @@ export default function StakeholderDetailPage({
   };
 
   const handleDeleteRepayment = async (repId: number) => {
-    if (!window.confirm("Delete this repayment record? The customer's debt balance will be restored.")) return;
     try {
       await api.delete(`/repayments/${repId}`);
       refetch();
@@ -329,6 +328,7 @@ export default function StakeholderDetailPage({
 
       <BillOverlay
         transactionId={selectedTransactionId}
+        onDeleted={refetch}
         onClose={() => {
           setSelectedTransactionId(null);
           setSelectedBillData(null);

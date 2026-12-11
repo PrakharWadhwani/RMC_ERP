@@ -1,7 +1,8 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { DollarSign, TrendingUp, TrendingDown, PlusCircle, Loader2, RefreshCw, CalendarDays, Wallet, Building2, Package, Users, FileText, ChevronLeft, ChevronRight, Boxes, Info, Calendar, Eye, EyeOff } from "lucide-react";
+import axios from "axios";
+import { DollarSign, TrendingUp, TrendingDown, PlusCircle, Loader2, RefreshCw, CalendarDays, Wallet, Building2, Package, Users, FileText, ChevronLeft, ChevronRight, Boxes, Info, Calendar, Eye, EyeOff, Trash2 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
@@ -19,6 +20,7 @@ export default function FinancesPage() {
   const [summary, setSummary] = useState<DailySummary | null>(null);
   const [balances, setBalances] = useState<SystemBalance | null>(null);
   const [ledger, setLedger] = useState<any[]>([]);
+  const [deletingLedgerId, setDeletingLedgerId] = useState<string | null>(null);
   const [monthlyReport, setMonthlyReport] = useState<ProfitReportResponse | null>(null);
   const [yearlyReport, setYearlyReport] = useState<ProfitReportResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -148,7 +150,8 @@ export default function FinancesPage() {
   const fmt = (v: number) => `₹${Math.abs(v).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`;
 
   const openLedgerOverlay = (entry: any) => {
-    setSelectedTransactionId(entry.id);
+    const recordId = Number(String(entry.id).split("_").pop());
+    setSelectedTransactionId(Number.isFinite(recordId) ? recordId : null);
     setSelectedBillData({
       id: entry.id,
       type: entry.type,
@@ -160,6 +163,31 @@ export default function FinancesPage() {
       description: entry.description,
       items: [],
     });
+  };
+
+  const handleDeleteLedgerEntry = async (entry: { id: string }) => {
+    const [kind, id] = String(entry.id).split("_");
+    const endpoint = kind === "txn"
+      ? `/transactions/${id}`
+      : kind === "exp"
+      ? `/finances/expenses/${id}`
+      : kind === "rep"
+      ? `/repayments/${id}`
+      : null;
+    if (!endpoint) return;
+
+    try {
+      setDeletingLedgerId(entry.id);
+      await api.delete(endpoint);
+      await fetchSummary();
+    } catch (error: unknown) {
+      const detail = axios.isAxiosError<{ detail?: string }>(error)
+        ? error.response?.data?.detail
+        : undefined;
+      alert(detail || "Failed to delete ledger entry.");
+    } finally {
+      setDeletingLedgerId(null);
+    }
   };
 
   const MetricSkeleton = () => (
@@ -500,6 +528,13 @@ export default function FinancesPage() {
                         </div>
                       </div>
 
+                      {stockReport.stock_valuation_warning && (
+                        <div className="p-3 bg-amber-500/10 rounded-xl border border-amber-500/30 flex items-center gap-2.5 text-xs text-muted-foreground">
+                          <Info className="h-4 w-4 shrink-0 text-amber-600" />
+                          {stockReport.stock_valuation_warning}
+                        </div>
+                      )}
+
                       {!stockReport.historical_stock_available && !stockReport.is_current && (
                         <div className="p-3 bg-muted/40 rounded-xl border flex items-center gap-2.5 text-xs text-muted-foreground">
                           <Info className="h-4 w-4 shrink-0 text-primary" />
@@ -683,6 +718,7 @@ export default function FinancesPage() {
                           <TableHead className="text-[10px] font-black uppercase">Description</TableHead>
                           <TableHead className="text-[10px] font-black uppercase">Mode</TableHead>
                           <TableHead className="text-right text-[10px] font-black uppercase">Amount</TableHead>
+                          <TableHead className="w-10"></TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
@@ -703,10 +739,26 @@ export default function FinancesPage() {
                             <TableCell className="text-right font-mono font-bold">
                               {entry.type === "EXPENSE" || entry.type === "PURCHASE" ? <span className="text-danger">-{fmt(entry.amount)}</span> : <span className="text-success">+{fmt(entry.amount)}</span>}
                             </TableCell>
+                            <TableCell onClick={(event) => event.stopPropagation()}>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                title="Delete ledger entry"
+                                aria-label={`Delete ${entry.type} ledger entry`}
+                                disabled={deletingLedgerId === entry.id}
+                                onClick={() => handleDeleteLedgerEntry(entry)}
+                                className="h-8 w-8 text-destructive hover:bg-destructive/10"
+                              >
+                                {deletingLedgerId === entry.id
+                                  ? <Loader2 className="h-4 w-4 animate-spin" />
+                                  : <Trash2 className="h-4 w-4" />}
+                              </Button>
+                            </TableCell>
                           </TableRow>
                         ))}
                         {ledger.length === 0 && (
-                          <TableRow><TableCell colSpan={5} className="text-center text-xs p-4 text-muted-foreground">No recent transactions.</TableCell></TableRow>
+                          <TableRow><TableCell colSpan={6} className="text-center text-xs p-4 text-muted-foreground">No recent transactions.</TableCell></TableRow>
                         )}
                       </TableBody>
                     </Table>
@@ -757,6 +809,7 @@ export default function FinancesPage() {
 
       <BillOverlay
         transactionId={selectedTransactionId}
+        onDeleted={fetchSummary}
         onClose={() => {
           setSelectedTransactionId(null);
           setSelectedBillData(null);

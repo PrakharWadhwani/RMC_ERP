@@ -7,7 +7,7 @@
 
 export interface Product {
   id: number;
-  category_id: number;
+  category_id: number | null;
   brand: string;
   model_name: string;
   model_no: string;
@@ -386,6 +386,7 @@ export interface StockReport {
   date: string;
   current_stock_value: number | null;
   current_stock_units: number | null;
+  stock_valuation_warning?: string | null;
   stock_sold_value: number;
   stock_bought_value: number;
   units_sold: number;

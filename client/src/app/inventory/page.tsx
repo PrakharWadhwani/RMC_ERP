@@ -1,5 +1,6 @@
 "use client";
 
+import axios from "axios";
 import { useState, useEffect, Suspense, useMemo } from "react";
 import { useSearchParams } from "next/navigation";
 import {
@@ -44,6 +45,10 @@ function InventoryContent() {
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [loading, setLoading] = useState(true);
+  const [categorySelectionMode, setCategorySelectionMode] = useState(false);
+  const [selectedProductIds, setSelectedProductIds] = useState<number[]>([]);
+  const [bulkCategoryId, setBulkCategoryId] = useState("");
+  const [movingProducts, setMovingProducts] = useState(false);
   const searchParams = useSearchParams();
   const initialSearch = searchParams.get("search") ?? "";
   const [searchQuery, setSearchQuery] = useState(initialSearch);
@@ -200,7 +205,7 @@ function InventoryContent() {
     setBrand(p.brand || "");
     setModelName(p.model_name || "");
     setModelNo("");
-    setCategoryId(p.category_id.toString());
+    setCategoryId(p.category_id?.toString() || "");
     setCostPrice(p.cost_price.toString());
     setMinSellingPrice(p.min_selling_price?.toString() || "0");
     setCurrentStock("0");
@@ -215,7 +220,7 @@ function InventoryContent() {
     setBrand(p.brand || "");
     setModelName(p.model_name || "");
     setModelNo(p.model_no || "");
-    setCategoryId(p.category_id.toString());
+    setCategoryId(p.category_id?.toString() || "");
     setCostPrice(p.cost_price.toString());
     setMinSellingPrice(p.min_selling_price?.toString() || "0");
     setCurrentStock(p.current_stock.toString());
@@ -274,9 +279,9 @@ function InventoryContent() {
   };
 
   const handleDeleteProduct = async (id: number) => {
-    if (!window.confirm("Are you SURE you want to delete this product?")) return;
     try {
       await api.delete(`/inventory/products/${id}`);
+      setSelectedProductIds((selected) => selected.filter((selectedId) => selectedId !== id));
       fetchProducts();
     } catch (err: any) {
       alert(err.response?.data?.detail || "Failed to delete product.");
@@ -304,11 +309,11 @@ function InventoryContent() {
   };
 
   const handleDeleteCategory = async (id: number) => {
-    if (!window.confirm("Are you SURE you want to delete this category?")) return;
     try {
-      await api.delete(`/inventory/categories/${id}`);
+      const response = await api.delete(`/inventory/categories/${id}`);
       await fetchCategories();
-      if (categoryPath.some((c) => c.id === id)) {
+      const deletedIds: number[] = response.data.deleted_category_ids || [id];
+      if (categoryPath.some((category) => deletedIds.includes(category.id))) {
         handleGoToRoot();
       } else {
         fetchProducts();
@@ -316,6 +321,43 @@ function InventoryContent() {
     } catch (err: any) {
       alert(err.response?.data?.detail || "Failed to delete category.");
     }
+  };
+
+  const handleMoveSelectedProducts = async () => {
+    if (!selectedProductIds.length || !bulkCategoryId) return;
+    try {
+      setMovingProducts(true);
+      await api.put("/inventory/products/category/bulk", {
+        product_ids: selectedProductIds,
+        category_id: Number(bulkCategoryId),
+      });
+      setSelectedProductIds([]);
+      setBulkCategoryId("");
+      setCategorySelectionMode(false);
+      await fetchProducts();
+    } catch (error: unknown) {
+      const detail = axios.isAxiosError<{ detail?: string }>(error)
+        ? error.response?.data?.detail
+        : undefined;
+      alert(detail || "Failed to move selected products.");
+    } finally {
+      setMovingProducts(false);
+    }
+  };
+
+  const toggleProductSelection = (productId: number) => {
+    setSelectedProductIds((selected) => selected.includes(productId)
+      ? selected.filter((id) => id !== productId)
+      : [...selected, productId]);
+  };
+
+  const toggleVisibleProductSelection = () => {
+    const visibleIds = products.map((product) => product.id);
+    const allVisibleSelected = visibleIds.length > 0
+      && visibleIds.every((id) => selectedProductIds.includes(id));
+    setSelectedProductIds((selected) => allVisibleSelected
+      ? selected.filter((id) => !visibleIds.includes(id))
+      : [...new Set([...selected, ...visibleIds])]);
   };
 
   const getStockBadge = (stock: number) => {
@@ -344,29 +386,44 @@ function InventoryContent() {
           </p>
         </div>
 
-        <div className="flex gap-2">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button className="font-bold shadow-xl">
-                <Plus className="mr-2 h-4 w-4" /> Add Item
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-56 font-bold uppercase text-xs">
-              <DropdownMenuItem onClick={openAddProduct} className="cursor-pointer">
-                <Package className="mr-2 h-4 w-4" /> New Product
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                onClick={() => {
-                  setCatParentId(currentCategory ? currentCategory.id.toString() : "");
-                  setCatDialogOpen(true);
-                }}
-                className="cursor-pointer"
-              >
-                <FolderPlus className="mr-2 h-4 w-4" /> New Category
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+        <div className="flex items-center gap-2">
+          <div className="flex min-w-40 flex-col gap-2">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button className="w-full justify-start font-bold shadow-xl">
+                  <Plus className="mr-2 h-4 w-4" /> Add Item
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-56 font-bold uppercase text-xs">
+                <DropdownMenuItem onClick={openAddProduct} className="cursor-pointer">
+                  <Package className="mr-2 h-4 w-4" /> New Product
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onClick={() => {
+                    setCatParentId(currentCategory ? currentCategory.id.toString() : "");
+                    setCatDialogOpen(true);
+                  }}
+                  className="cursor-pointer"
+                >
+                  <FolderPlus className="mr-2 h-4 w-4" /> New Category
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <Button
+              type="button"
+              variant={categorySelectionMode ? "secondary" : "outline"}
+              className="w-full justify-start font-bold"
+              onClick={() => {
+                setCategorySelectionMode((active) => !active);
+                setSelectedProductIds([]);
+                setBulkCategoryId("");
+              }}
+            >
+              <Layers className="mr-2 h-4 w-4" />
+              {categorySelectionMode ? "Cancel Selection" : "Batch Category"}
+            </Button>
+          </div>
 
           <Button variant="outline" size="icon" onClick={() => fetchData()}>
             <RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} />
@@ -445,22 +502,34 @@ function InventoryContent() {
                 {currentLevelCategories.map((cat) => {
                   const hasSub = cat.subcategories && cat.subcategories.length > 0;
                   return (
-                    <Button
-                      key={cat.id}
-                      variant="default"
-                      size="sm"
-                      onClick={() => handleSelectCategory(cat)}
-                      className="group h-10 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white border border-emerald-400/40 px-4 text-xs font-black uppercase tracking-wider transition-all shadow-md shadow-emerald-700/30 active:scale-95 cursor-pointer"
-                    >
-                      <Folder className="mr-2 h-4 w-4 text-white group-hover:scale-110 transition-transform stroke-[2.2]" />
-                      <span className="text-white font-black">{cat.name}</span>
-                      {hasSub && (
-                        <span className="ml-2 rounded-full bg-emerald-800/90 text-white px-2 py-0.5 text-[10px] font-mono font-bold border border-emerald-400/40">
-                          {cat.subcategories?.length}
-                        </span>
-                      )}
-                      <ChevronRight className="ml-1.5 h-3.5 w-3.5 text-emerald-100 opacity-80 group-hover:opacity-100 group-hover:translate-x-0.5 transition" />
-                    </Button>
+                    <div key={cat.id} className="flex items-center gap-1">
+                      <Button
+                        variant="default"
+                        size="sm"
+                        onClick={() => handleSelectCategory(cat)}
+                        className="group h-10 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white border border-emerald-400/40 px-4 text-xs font-black uppercase tracking-wider transition-all shadow-md shadow-emerald-700/30 active:scale-95 cursor-pointer"
+                      >
+                        <Folder className="mr-2 h-4 w-4 text-white group-hover:scale-110 transition-transform stroke-[2.2]" />
+                        <span className="text-white font-black">{cat.name}</span>
+                        {hasSub && (
+                          <span className="ml-2 rounded-full bg-emerald-800/90 text-white px-2 py-0.5 text-[10px] font-mono font-bold border border-emerald-400/40">
+                            {cat.subcategories?.length}
+                          </span>
+                        )}
+                        <ChevronRight className="ml-1.5 h-3.5 w-3.5 text-emerald-100 opacity-80 group-hover:opacity-100 group-hover:translate-x-0.5 transition" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => handleDeleteCategory(cat.id)}
+                        title={`Delete ${cat.name}`}
+                        aria-label={`Delete category ${cat.name}`}
+                        className="h-9 w-9 text-destructive hover:bg-destructive/10"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
                   );
                 })}
               </div>
@@ -502,6 +571,42 @@ function InventoryContent() {
         </Button>
       </form>
 
+      {categorySelectionMode && selectedProductIds.length > 0 && (
+        <Card className="border-2 p-3 flex flex-col sm:flex-row sm:items-center gap-3">
+          <span className="text-xs font-bold uppercase text-muted-foreground">
+            {selectedProductIds.length} products selected
+          </span>
+          <select
+            value={bulkCategoryId}
+            onChange={(event) => setBulkCategoryId(event.target.value)}
+            className="h-10 flex-1 rounded-md border bg-background px-3 text-sm font-bold"
+            aria-label="Destination category"
+          >
+            <option value="">Move to category...</option>
+            {flatCats.map((category) => (
+              <option key={category.id} value={category.id}>{category.name}</option>
+            ))}
+          </select>
+          <Button
+            type="button"
+            disabled={!bulkCategoryId || movingProducts}
+            onClick={handleMoveSelectedProducts}
+            className="font-bold"
+          >
+            {movingProducts ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+            Move selected
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setSelectedProductIds([])}
+            className="font-bold"
+          >
+            Unselect all
+          </Button>
+        </Card>
+      )}
+
       {/* PRODUCT TABLE CARD */}
       <Card className="border-2 overflow-hidden shadow-sm">
         <div className="p-3 bg-zinc-950/60 border-b border-zinc-800 flex justify-between items-center text-xs font-bold uppercase text-zinc-400">
@@ -529,6 +634,17 @@ function InventoryContent() {
         <Table>
           <TableHeader className="bg-muted/50">
             <TableRow>
+              {categorySelectionMode && (
+                <TableHead className="w-10">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all visible products"
+                    checked={products.length > 0 && products.every((product) => selectedProductIds.includes(product.id))}
+                    onChange={toggleVisibleProductSelection}
+                    onClick={(event) => event.stopPropagation()}
+                  />
+                </TableHead>
+              )}
               <TableHead className="font-black uppercase text-[10px]">Product</TableHead>
               <TableHead className="font-black uppercase text-[10px]">Category</TableHead>
               <TableHead className="font-black uppercase text-[10px]">Date</TableHead>
@@ -540,13 +656,13 @@ function InventoryContent() {
           <TableBody>
             {loading ? (
               <TableRow>
-                <TableCell colSpan={6} className="h-32 text-center">
+                <TableCell colSpan={categorySelectionMode ? 7 : 6} className="h-32 text-center">
                   <Loader2 className="mx-auto h-6 w-6 animate-spin text-muted-foreground" />
                 </TableCell>
               </TableRow>
             ) : products.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={6} className="h-32 text-center text-muted-foreground italic font-bold">
+                <TableCell colSpan={categorySelectionMode ? 7 : 6} className="h-32 text-center text-muted-foreground italic font-bold">
                   No products found {currentCategory ? `in ${currentCategory.name}` : ""}.
                 </TableCell>
               </TableRow>
@@ -565,6 +681,16 @@ function InventoryContent() {
                     className="cursor-pointer hover:bg-muted/20"
                     onClick={() => setSelectedProductId(p.id)}
                   >
+                    {categorySelectionMode && (
+                      <TableCell onClick={(event) => event.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${displayName}`}
+                          checked={selectedProductIds.includes(p.id)}
+                          onChange={() => toggleProductSelection(p.id)}
+                        />
+                      </TableCell>
+                    )}
                     <TableCell>
                       <div className="flex items-center gap-3">
                         {p.image_url ? (

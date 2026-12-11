@@ -268,7 +268,6 @@ export default function AdminSalaryPage() {
       }
       return;
     }
-    if (!confirm("Are you sure you want to reject and delete this advance request?")) return;
     setLoading(true);
     try {
       await api.post(`/salary/admin/manage-advance/${advanceId}?action=reject`);

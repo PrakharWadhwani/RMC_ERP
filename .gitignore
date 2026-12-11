@@ -64,3 +64,6 @@ Thumbs.db
 
 # Launch scripts
 launch_rainbow_erp.bat
+
+# Local tests
+backend/tests/

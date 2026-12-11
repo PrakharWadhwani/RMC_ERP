@@ -80,7 +80,6 @@ export default function CustomersPage() {
   };
 
   const handleDeleteRepayment = async (repId: number) => {
-    if (!window.confirm("Delete this repayment record? The customer's debt balance will be restored.")) return;
     try {
       await api.delete(`/repayments/${repId}`);
       fetchData();

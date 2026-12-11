@@ -78,7 +78,6 @@ export default function VendorsPage() {
   };
 
   const handleDeleteRepayment = async (repId: number) => {
-    if (!window.confirm("Delete this repayment record? The payable debt balance will be restored.")) return;
     try {
       await api.delete(`/repayments/${repId}`);
       fetchData();

@@ -373,6 +373,230 @@ def update_transaction(
     return {"message": "Transaction updated successfully", "transaction_id": txn.id}
 
 
+def _reverse_transaction_balances(db: Session, txn: models.Transaction):
+    balance = db.query(models.SystemBalance).first()
+    if txn.type == "EXCHANGE":
+        if balance:
+            balance.cash_balance -= float(txn.cash_paid or 0.0)
+        return
+
+    cash_paid, online_paid = _extract_txn_split(txn)
+    if balance:
+        if txn.type == "SALE":
+            balance.cash_balance -= cash_paid
+            balance.bank_balance -= online_paid
+        else:
+            balance.cash_balance += cash_paid
+            balance.bank_balance += online_paid
+
+    if txn.stakeholder:
+        debt = float(txn.total_amount or 0.0) - float(txn.paid_amount or 0.0)
+        if txn.type == "SALE":
+            txn.stakeholder.balance -= debt
+        else:
+            txn.stakeholder.balance += debt
+
+
+@transactions_router.delete("/{transaction_id}")
+def delete_transaction(
+    transaction_id: int,
+    db: Session = Depends(database.get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    txn = db.query(models.Transaction).filter(
+        models.Transaction.id == transaction_id
+    ).first()
+    if not txn:
+        raise HTTPException(status_code=404, detail="Transaction not found.")
+    transaction_type = txn.type
+
+    if txn.type == "SALE":
+        linked_exchange = db.query(models.ExchangeBill.id).filter(
+            models.ExchangeBill.original_transaction_id == txn.id
+        ).first()
+        if linked_exchange:
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot delete a sale with linked exchange records.",
+            )
+
+        items = db.query(models.TransactionItem).filter(
+            models.TransactionItem.transaction_id == txn.id
+        ).all()
+        ensure_inventory_batches(db, list({item.product_id for item in items}))
+        db.flush()
+
+        for item in items:
+            product = db.query(models.Product).filter(
+                models.Product.id == item.product_id
+            ).first()
+            if not product:
+                raise HTTPException(status_code=409, detail="A sold product no longer exists.")
+
+            allocation = db.query(models.SaleBatchAllocation).filter(
+                models.SaleBatchAllocation.transaction_item_id == item.id
+            ).first()
+            if allocation:
+                if allocation.quantity != item.quantity:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Cannot safely restore stock for a sale with mismatched batch allocation.",
+                    )
+                batch = db.query(models.ProductBatch).filter(
+                    models.ProductBatch.id == allocation.batch_id
+                ).first()
+                if not batch:
+                    raise HTTPException(status_code=409, detail="The sale's stock batch no longer exists.")
+                batch.quantity_remaining += item.quantity
+                db.delete(allocation)
+            else:
+                db.add(models.ProductBatch(
+                    product_id=product.id,
+                    received_at=txn.created_at or datetime.datetime.utcnow(),
+                    unit_cost=item.cost_price_at_sale or 0.0,
+                    quantity_received=item.quantity,
+                    quantity_remaining=item.quantity,
+                    source="SALE_REVERSAL",
+                ))
+
+            product.current_stock += item.quantity
+            db.add(models.StockLog(
+                product_id=product.id,
+                change_amount=item.quantity,
+                reason=f"DELETE SALE #{txn.id}",
+            ))
+
+    elif txn.type == "PURCHASE":
+        batches = db.query(models.ProductBatch).filter(
+            models.ProductBatch.purchase_transaction_id == txn.id
+        ).all()
+        items = db.query(models.TransactionItem).filter(
+            models.TransactionItem.transaction_id == txn.id
+        ).all()
+        if items and not batches:
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot safely delete this purchase because its stock batches are not recorded.",
+            )
+
+        for batch in batches:
+            if batch.quantity_remaining != batch.quantity_received:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Cannot delete this purchase because some of its stock has changed or been used.",
+                )
+            if db.query(models.SaleBatchAllocation.id).filter(
+                models.SaleBatchAllocation.batch_id == batch.id
+            ).first():
+                raise HTTPException(
+                    status_code=409,
+                    detail="Cannot delete this purchase because its stock is referenced by a sale.",
+                )
+            if db.query(models.ExchangeBillItem.id).filter(
+                models.ExchangeBillItem.batch_id == batch.id
+            ).first():
+                raise HTTPException(
+                    status_code=409,
+                    detail="Cannot delete this purchase because its stock is referenced by an exchange.",
+                )
+            product = db.query(models.Product).filter(
+                models.Product.id == batch.product_id
+            ).first()
+            if not product or product.current_stock < batch.quantity_remaining:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Cannot safely reverse the stock for this purchase.",
+                )
+
+        for batch in batches:
+            product = db.query(models.Product).filter(
+                models.Product.id == batch.product_id
+            ).first()
+            product.current_stock -= batch.quantity_remaining
+            db.add(models.StockLog(
+                product_id=product.id,
+                change_amount=-batch.quantity_remaining,
+                reason=f"DELETE PURCHASE #{txn.id}",
+            ))
+            db.delete(batch)
+
+        bill = db.query(models.PurchaseBill).filter(
+            models.PurchaseBill.transaction_id == txn.id
+        ).first()
+        if bill:
+            db.delete(bill)
+
+    elif txn.type == "EXCHANGE":
+        exchange = db.query(models.ExchangeBill).filter(
+            models.ExchangeBill.transaction_id == txn.id
+        ).first()
+        if not exchange:
+            raise HTTPException(status_code=409, detail="Exchange details are missing.")
+
+        exchange_items = list(exchange.items)
+        for item in exchange_items:
+            if not item.batch_id or not item.batch or not item.product:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Cannot safely reverse this exchange because a stock batch is missing.",
+                )
+            if item.direction not in {"GIVEN", "RETURNED"}:
+                raise HTTPException(status_code=409, detail="Exchange has an unsupported stock movement.")
+
+        for item in exchange_items:
+            if item.direction != "GIVEN":
+                continue
+            item.batch.quantity_remaining += item.quantity
+            item.product.current_stock += item.quantity
+            db.add(models.StockLog(
+                product_id=item.product_id,
+                change_amount=item.quantity,
+                reason=f"DELETE EXCHANGE #{exchange.id}: GIVEN",
+            ))
+
+        for item in exchange_items:
+            if item.direction != "RETURNED":
+                continue
+            if (
+                item.batch.quantity_remaining < item.quantity
+                or item.product.current_stock < item.quantity
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail="Cannot delete this exchange because returned stock has since been used.",
+                )
+            item.batch.quantity_remaining -= item.quantity
+            item.product.current_stock -= item.quantity
+            db.add(models.StockLog(
+                product_id=item.product_id,
+                change_amount=-item.quantity,
+                reason=f"DELETE EXCHANGE #{exchange.id}: RETURNED",
+            ))
+
+        db.delete(exchange)
+
+    else:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Deleting transactions of type {txn.type} is not supported.",
+        )
+
+    _reverse_transaction_balances(db, txn)
+    db.query(models.TransactionItem).filter(
+        models.TransactionItem.transaction_id == txn.id
+    ).delete(synchronize_session=False)
+    db.delete(txn)
+    db.commit()
+
+    try:
+        from routers.finances import refresh_stock_value_cache
+        refresh_stock_value_cache(db)
+    except Exception as exc:
+        print(f"Failed to refresh stock cache after transaction deletion: {exc}")
+
+    return {"message": f"{transaction_type.title()} transaction deleted and balances reversed."}
+
+
 @transactions_router.get("/filtered")
 def get_filtered_bills_and_transactions(
     period_type: str = Query("day", regex="^(day|month|year|all)$"),
