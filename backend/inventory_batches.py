@@ -30,6 +30,21 @@ def _create_batch(
     return batch
 
 
+def prune_orphan_sale_batch_allocations(db: Session) -> int:
+    orphan_allocations = (
+        db.query(models.SaleBatchAllocation)
+        .outerjoin(
+            models.TransactionItem,
+            models.TransactionItem.id == models.SaleBatchAllocation.transaction_item_id,
+        )
+        .filter(models.TransactionItem.id.is_(None))
+        .all()
+    )
+    for allocation in orphan_allocations:
+        db.delete(allocation)
+    return len(orphan_allocations)
+
+
 def ensure_inventory_batches(db: Session, product_ids: Optional[Sequence[int]] = None) -> None:
     legacy_sales = (
         db.query(models.TransactionItem, models.Transaction.created_at)
