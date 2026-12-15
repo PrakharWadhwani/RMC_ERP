@@ -28,6 +28,7 @@ import type { ExchangeBillDetails } from "../../lib/types";
 
 interface FilteredLedgerRecord {
   id: number;
+  purchase_bill_id?: number | null;
   stakeholder_id: number | null;
   stakeholder_name?: string | null;
   user_id: number;
@@ -122,6 +123,7 @@ export default function BillsLedgerPage() {
     setSelectedTransactionId(txn.id);
     setSelectedBillData({
       id: txn.id,
+      purchase_bill_id: txn.purchase_bill_id,
       type: txn.type,
       date: txn.created_at,
       stakeholder_name: txn.stakeholder_name || (txn.type === "SALE" ? "Walk-in Customer" : "Vendor"),

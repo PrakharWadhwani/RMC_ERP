@@ -23,6 +23,23 @@ interface BillOverlayProps {
   initialData?: BillOverlayData | null;
 }
 
+interface PurchaseBillDetails {
+  id: number;
+  transaction_id: number | null;
+  file_path: string | null;
+  date: string | null;
+  vendor_name: string | null;
+  total_amount: number;
+  items: Array<{
+    product_id: number;
+    model_name?: string | null;
+    product_name?: string | null;
+    model_no?: string | null;
+    quantity: number;
+    unit_price: number;
+  }>;
+}
+
 const formatCurrency = (value: number) => `₹${value.toLocaleString("en-IN", { minimumFractionDigits: 2 })}`;
 
 const getDirectionLabel = (type: BillOverlayData["type"]) =>
@@ -114,7 +131,7 @@ export default function BillOverlay({ transactionId, onClose, onDeleted, initial
           formData.append("bill_no", editBillNo.trim());
         }
 
-        await api.put(`/purchases/${transactionId}`, formData, {
+        await api.put(`/purchases/${data.purchase_bill_id ?? transactionId}`, formData, {
           headers: { "Content-Type": "multipart/form-data" },
         });
       } else {
@@ -198,16 +215,17 @@ export default function BillOverlay({ transactionId, onClose, onDeleted, initial
 
         if (initialData) {
           if (initialData.type === "PURCHASE" && initialData.items.length === 0) {
-            const purchaseResponse = await api.get("/purchases/");
+            const purchaseResponse = await api.get<PurchaseBillDetails[]>("/purchases/");
             const matchingBill = purchaseResponse.data.find(
-              (bill: any) => `${bill.id}` === `${transactionId}`
+              (bill) => `${bill.transaction_id}` === `${transactionId}`
             );
 
             if (matchingBill && active) {
               setData({
                 ...initialData,
+                purchase_bill_id: matchingBill.id,
                 file_path: matchingBill.file_path ?? initialData.file_path,
-                items: (matchingBill.items || []).map((item: any) => ({
+                items: matchingBill.items.map((item) => ({
                   product_id: item.product_id,
                   product_name: item.model_name || item.product_name || `Product ${item.product_id}`,
                   model_no: item.model_no || null,
@@ -251,20 +269,23 @@ export default function BillOverlay({ transactionId, onClose, onDeleted, initial
           return;
         }
 
-        const purchaseResponse = await api.get("/purchases/");
+        const purchaseResponse = await api.get<PurchaseBillDetails[]>("/purchases/");
         const matchingBill = purchaseResponse.data.find(
-          (bill: any) => `${bill.id}` === `${transactionId}`
+          (bill) => `${bill.transaction_id}` === `${transactionId}`
         );
 
-        if (!matchingBill && active) {
-          setError("Unable to load this bill or transaction.");
-          setLoading(false);
+        if (!matchingBill) {
+          if (active) {
+            setError("Unable to load this bill or transaction.");
+            setLoading(false);
+          }
           return;
         }
 
         if (active) {
           setData({
             id: matchingBill.id,
+            purchase_bill_id: matchingBill.id,
             type: "PURCHASE",
             date: matchingBill.date || new Date().toISOString(),
             stakeholder_name: matchingBill.vendor_name || "Unknown Vendor",
@@ -272,7 +293,7 @@ export default function BillOverlay({ transactionId, onClose, onDeleted, initial
             paid_amount: Number(matchingBill.total_amount),
             payment_mode: "N/A",
             file_path: matchingBill.file_path,
-            items: (matchingBill.items || []).map((item: any) => ({
+            items: matchingBill.items.map((item) => ({
               product_id: item.product_id,
               product_name: item.model_name || item.product_name || `Product ${item.product_id}`,
               model_no: item.model_no || null,

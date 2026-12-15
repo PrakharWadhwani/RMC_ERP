@@ -359,6 +359,7 @@ export interface ExchangeBillDetails {
 
 export interface BillOverlayData {
   id: number;
+  purchase_bill_id?: number | null;
   type: string;
   date: string;
   stakeholder_name: string;

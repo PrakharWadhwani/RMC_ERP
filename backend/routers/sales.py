@@ -701,6 +701,7 @@ def get_filtered_bills_and_transactions(
     txn_ids = [t.id for t in transactions]
     bills = db.query(models.PurchaseBill).filter(models.PurchaseBill.transaction_id.in_(txn_ids)).all()
     bill_no_map = {b.transaction_id: b.bill_no for b in bills}
+    purchase_bill_id_map = {b.transaction_id: b.id for b in bills}
     exchange_bills = db.query(models.ExchangeBill).filter(
         models.ExchangeBill.transaction_id.in_(txn_ids)
     ).all()
@@ -717,6 +718,7 @@ def get_filtered_bills_and_transactions(
             if txn.type == "EXCHANGE"
             else bill_no_map.get(txn.id) or f"INV-TXN-{txn.id}"
         )
+        payload["purchase_bill_id"] = purchase_bill_id_map.get(txn.id)
         payload["stakeholder_name"] = txn.stakeholder.name if txn.stakeholder else "Walk-in"
         result.append(payload)
 

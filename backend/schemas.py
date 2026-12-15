@@ -95,6 +95,7 @@ class PurchaseBillCreate(BaseModel):
 
 class PurchaseBillResponse(PurchaseBillCreate, ORMBase):
     id: int
+    transaction_id: Optional[int] = None
     date: datetime
     vendor_name: Optional[str] = None
     items: List[BillItemResponse] = []

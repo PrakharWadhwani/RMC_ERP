@@ -209,6 +209,7 @@ def get_all_purchase_bills(
 
         response_list.append({
             "id": bill.id,
+            "transaction_id": bill.transaction_id,
             "vendor_id": bill.vendor_id,
             "vendor_name": bill.vendor.name if bill.vendor else "Unknown Vendor",
             "bill_no": bill.bill_no,
@@ -238,6 +239,19 @@ def update_purchase_bill(
         raise HTTPException(status_code=404, detail="Purchase bill not found")
 
     txn = bill.transaction
+    parsed_purchase_date = None
+    if purchase_date and purchase_date.strip():
+        try:
+            if "T" in purchase_date:
+                parsed_purchase_date = datetime.datetime.fromisoformat(
+                    purchase_date.replace("Z", "+00:00")
+                ).replace(tzinfo=None)
+            else:
+                parsed_purchase_date = datetime.datetime.strptime(
+                    purchase_date.strip(), "%Y-%m-%d"
+                )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Purchase date must be a valid date.") from exc
 
     # Update bill number if provided and not clashing
     if bill_no and bill_no.strip() and bill_no.strip() != bill.bill_no:
@@ -250,17 +264,16 @@ def update_purchase_bill(
         bill.bill_no = bill_no.strip()
 
     # Update date
-    if purchase_date and purchase_date.strip():
-        try:
-            if "T" in purchase_date:
-                parsed_dt = datetime.datetime.fromisoformat(purchase_date.replace("Z", "+00:00")).replace(tzinfo=None)
-            else:
-                parsed_dt = datetime.datetime.strptime(purchase_date.strip(), "%Y-%m-%d")
-            bill.date = parsed_dt
-            if txn:
-                txn.created_at = parsed_dt
-        except Exception:
-            pass
+    if parsed_purchase_date:
+        bill.date = parsed_purchase_date
+        if txn:
+            txn.created_at = parsed_purchase_date
+            db.query(models.ProductBatch).filter(
+                models.ProductBatch.purchase_transaction_id == txn.id
+            ).update(
+                {models.ProductBatch.received_at: parsed_purchase_date},
+                synchronize_session="fetch",
+            )
 
     # Update payment mode
     if payment_mode and txn:
